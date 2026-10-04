@@ -17,13 +17,36 @@ use std::{
 const DEDICATED_FILE: &str = ".colint.toml";
 const PYPROJECT_FILE: &str = "pyproject.toml";
 
+/// Delimiters for parameter references in DOC-001 recommendations.
+#[derive(Deserialize, Clone, PartialEq, Eq, Debug)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VariableMarkup {
+    #[serde(default = "default_variable_markup_delimiter")]
+    pub(crate) start: String,
+    #[serde(default = "default_variable_markup_delimiter")]
+    pub(crate) end: String,
+}
+
+fn default_variable_markup_delimiter() -> String {
+    "`".into()
+}
+
+impl Default for VariableMarkup {
+    fn default() -> Self {
+        Self {
+            start: default_variable_markup_delimiter(),
+            end: default_variable_markup_delimiter(),
+        }
+    }
+}
+
 /// Settings after inheritance has been applied.
 pub(crate) struct Config {
     pub(crate) warnings_as_errors: bool,
     /// Rule codes mapped to whether they are enabled. Missing rules are enabled.
     pub(crate) rules: HashMap<String, bool>,
     /// The markup used when referring to parameters in docstrings.
-    pub(crate) docstring_convention: String,
+    pub(crate) docstring_variable_markup: VariableMarkup,
     /// Whether API-001 skips underscore-prefixed functions, methods, and classes.
     pub(crate) api001_skip_private_definitions: bool,
     /// Whether API-002 skips underscore-prefixed functions, methods, and classes.
@@ -38,7 +61,7 @@ impl Default for Config {
         Self {
             warnings_as_errors: false,
             rules: HashMap::new(),
-            docstring_convention: "mkdocs".into(),
+            docstring_variable_markup: VariableMarkup::default(),
             api001_skip_private_definitions: true,
             api002_skip_private_definitions: true,
             import_paths: Vec::new(),
@@ -100,7 +123,9 @@ struct FileConfig {
     #[serde(alias = "warnings_as_errors")]
     warnings_as_errors: Option<bool>,
     #[serde(alias = "docstring_convention")]
-    docstring_convention: Option<String>,
+    docstring_convention: Option<String>, // Accepted for older configurations.
+    #[serde(alias = "docstring_variable_markup")]
+    docstring_variable_markup: Option<VariableMarkup>,
     #[serde(alias = "api001_skip_private_definitions")]
     api001_skip_private_definitions: Option<bool>,
     #[serde(alias = "api002_skip_private_definitions")]
@@ -274,8 +299,8 @@ fn apply(
     if let Some(value) = file.warnings_as_errors {
         config.warnings_as_errors = value;
     }
-    if let Some(value) = &file.docstring_convention {
-        config.docstring_convention.clone_from(value);
+    if let Some(value) = &file.docstring_variable_markup {
+        config.docstring_variable_markup.clone_from(value);
     }
     if let Some(value) = file.api001_skip_private_definitions {
         config.api001_skip_private_definitions = value;
@@ -536,13 +561,40 @@ mod tests {
         )]);
         let config = project.config("app.py").unwrap();
         assert!(config.warnings_as_errors);
-        assert_eq!("google", config.docstring_convention);
+        assert_eq!(VariableMarkup::default(), config.docstring_variable_markup);
         assert!(!config.api002_skip_private_definitions);
         assert_eq!(
             vec![normalize(&project.0.join("../shared"))],
             config.import_paths
         );
         assert_eq!(vec!["GUI-001"], project.disabled("app.py"));
+    }
+
+    #[test]
+    fn docstring_markup_survives_inheritance_and_respects_file_ignores() {
+        let project = Project::new(&[
+            (
+                ".colint.toml",
+                "[docstring_variable_markup]\nstart = '“'\nend = '”'\n",
+            ),
+            (
+                "pkg/pyproject.toml",
+                r#"
+                [tool.colint]
+                extend = "../.colint.toml"
+                [tool.colint.lint.per-file-ignores]
+                "ignored.py" = ["DOC-001"]
+            "#,
+            ),
+        ]);
+        let config = project.config("pkg/app.py").unwrap();
+        let source = crate::fixtures::fixture("DOC-001/bad/single_asterisks");
+        let findings =
+            |name: &str| crate::analyze(&project.0.join("pkg").join(name), &source, &config, false);
+        assert!(findings("app.py")
+            .iter()
+            .any(|f| f.message.ends_with("use “task”")));
+        assert!(findings("ignored.py").iter().all(|f| f.code != "DOC-001"));
     }
 
     #[test]
@@ -881,6 +933,10 @@ mod tests {
         api002-skip-private-definitions = false
         import-paths = ["shared"]
 
+        [docstring-variable-markup]
+        start = "**"
+        end = "**"
+
         [rules]
         GUI-001 = false
 
@@ -905,6 +961,7 @@ mod tests {
             strict,
             warnings_as_errors,
             docstring_convention,
+            docstring_variable_markup,
             api001_skip_private_definitions,
             api002_skip_private_definitions,
             import_paths,
@@ -923,6 +980,10 @@ mod tests {
             ("strict", strict.is_some()),
             ("warnings-as-errors", warnings_as_errors.is_some()),
             ("docstring-convention", docstring_convention.is_some()),
+            (
+                "docstring-variable-markup",
+                docstring_variable_markup.is_some(),
+            ),
             (
                 "api001-skip-private-definitions",
                 api001_skip_private_definitions.is_some(),

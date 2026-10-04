@@ -10,9 +10,10 @@ strict = false
 # Escalate warnings without changing rule selection.
 warnings-as-errors = false
 
-# Currently supported: "mkdocs". In MkDocs docstrings, parameters are written
-# as `parameter`, not *parameter*.
-docstring-convention = "mkdocs"
+# DOC-001 recommends these delimiters around parameter names in docstrings.
+[docstring-variable-markup]
+start = "`"
+end = "`"
 
 # Rules can be given as a code, a name, a group such as "GUI", or "ALL".
 [lint]
