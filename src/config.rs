@@ -83,7 +83,7 @@ impl FileIgnore {
 }
 
 /// The settings written in one file, before inheritance. Names follow ruff's
-/// `kebab-case`; the older `snake_case` names keep working.
+/// `kebab-case` and also accept `snake_case`.
 ///
 /// Both `.colint.toml` and `[tool.colint]` are read into this one type, so they
 /// always support the same settings. The parity tests below enforce that.
@@ -110,9 +110,12 @@ struct FileConfig {
 #[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
 struct LintConfig {
     select: Option<Vec<String>>,
+    #[serde(alias = "extend_select")]
     extend_select: Vec<String>,
     ignore: Vec<String>,
+    #[serde(alias = "per_file_ignores")]
     per_file_ignores: Option<BTreeMap<String, Vec<String>>>,
+    #[serde(alias = "extend_per_file_ignores")]
     extend_per_file_ignores: BTreeMap<String, Vec<String>>,
 }
 
@@ -913,6 +916,20 @@ mod tests {
     }
 
     #[test]
+    fn both_files_accept_snake_case_lint_settings() {
+        let snake = r#"
+            [lint]
+            extend_select = ["API-001"]
+            [lint.per_file_ignores]
+            "tests/**" = ["GUI"]
+            [lint.extend_per_file_ignores]
+            "docs/**" = ["DOC"]
+        "#;
+        let kebab = snake.replace('_', "-");
+        assert_eq!(read_both(snake).unwrap(), read_both(&kebab).unwrap());
+    }
+
+    #[test]
     fn both_files_reject_the_same_mistakes() {
         for settings in [
             "unknown = true",
@@ -923,6 +940,7 @@ mod tests {
             "[unknown]\nkey = true",
             "[lint]\nunknown = []",
             "[lint]\nselect = \"ALL\"",
+            "[lint]\nextend_select = []\nextend-select = []",
         ] {
             assert!(read_both(settings).is_err(), "{settings}");
         }

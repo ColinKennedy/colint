@@ -195,8 +195,10 @@ Exit status is `0` for clean runs and ordinary warnings, `1` for warnings
 escalated to errors, and `2` whenever an error-level finding exists or the
 configuration is invalid. Unknown settings and rules are errors.
 
-The older `snake_case` names and the `[rules]` table (`GUI-001 = false`) keep
-working.
+Both files accept `snake_case` and `kebab-case` setting names, including
+`extend_select`, `per_file_ignores`, and `extend_per_file_ignores`. Use only
+one spelling of each setting per file. The older `[rules]` table
+(`GUI-001 = false`) still works.
 
 `docstring-convention = "mkdocs"` enables the MkDocs parameter-markup check.
 `api002-skip-private-definitions = false` makes API-002 lint private functions,

@@ -41,7 +41,7 @@ with a before and after snippet, followed by the justification and the details.
 
 ## Configuration and strict mode
 
-Settings are read from `.colint.toml` or from `[tool.colint]` in `pyproject.toml`, following ruff's layout and names. The older `snake_case` names and the `[rules]` table remain supported.
+Settings are read from `.colint.toml` or from `[tool.colint]` in `pyproject.toml`, following ruff's layout. Both formats accept `kebab-case` and `snake_case` names at the top level and under `lint`. Specifying both spellings of the same setting in one file is an error. The older `[rules]` table remains supported.
 
 - Both files are read into one Rust type, so they support the same settings. Tests in `src/config.rs` list every setting without a catch-all, so a new one does not compile until it is checked in both files.
 - Each analyzed file uses the closest configuration above it. In one folder, `.colint.toml` beats `pyproject.toml`, and a `pyproject.toml` without `[tool.colint]` is skipped. A file with no configuration above it uses the one found from the current directory.
