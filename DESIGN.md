@@ -41,21 +41,30 @@ with a before and after snippet, followed by the justification and the details.
 
 ## Configuration and strict mode
 
-`.colint.toml` is discovered from the current directory upward. Its top-level `warnings_as_errors` boolean escalates warning-only results. `[rules]` maps a rule code to `true` or `false`, enabling or disabling it.
+Settings are read from `.colint.toml` or from `[tool.colint]` in `pyproject.toml`, following ruff's layout. Both formats accept `kebab-case` and `snake_case` names at the top level and under `lint`. Specifying both spellings of the same setting in one file is an error. The older `[rules]` table remains supported.
 
-`api002_skip_private_definitions` defaults to `true`. It skips API-002 for
+- Both files are read into one Rust type, so they support the same settings. Tests in `src/config.rs` list every setting without a catch-all, so a new one does not compile until it is checked in both files.
+- Each analyzed file uses the closest configuration above it. In one folder, `.colint.toml` beats `pyproject.toml`, and a `pyproject.toml` without `[tool.colint]` is skipped. A file with no configuration above it uses the one found from the current directory.
+- Configurations are merged only through `extend`, which names one other file. `select` replaces the inherited rules; `extend-select`, `ignore`, and `extend-per-file-ignores` adjust them; any other setting replaces the inherited value.
+- `per-file-ignores` patterns are relative to the folder of the file that declares them. A single `*` cannot cross a directory separator. `**/` matches zero or more directories. A bare filename such as `settings.py` matches at any depth.
+- Invalid TOML, unknown settings, unknown rules, a missing `extend` target, and an `extend` loop are errors. They are never silently replaced by the defaults.
+- `warnings-as-errors` escalates only warnings in files whose configuration sets it.
+
+`api002-skip-private-definitions` defaults to `true`. It skips API-002 for
 underscore-prefixed functions and methods, plus every member of an
 underscore-prefixed class. Set it to `false` to lint those definitions.
 
-`--strict` overrides individual rule disables, enables every registered rule, and treats warnings as errors.
+The closest explicit `strict` value in the inheritance chain applies to the whole chain and defaults to `false`. With `strict = true`, each `select` starts from all rules. Explicit ignores and legacy rule disables still apply. Resolving strictness before rule selection lets a child set `strict = false` to recover its parent's narrower selection.
+
+The command-line flag `--strict` forces every registered rule on, including ignored ones. Both forms of strict mode escalate warnings and respect `per-file-ignores`.
 
 ## Exit statuses
 
 | Status | Meaning |
 | --- | --- |
 | 0 | No errors; warnings are permitted unless escalated. |
-| 1 | Warnings only, escalated through `warnings_as_errors` or `--strict`. |
-| 2 | At least one native error-level finding. |
+| 1 | Warnings only, escalated through `warnings-as-errors`, `strict = true`, or `--strict`. |
+| 2 | At least one native error-level finding, or an invalid configuration. |
 
 ## Suppressions
 

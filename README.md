@@ -88,31 +88,129 @@ the rule, and exactly what it reports.
 
 ## Configuration
 
-Create `.colint.toml` in the working directory (or a parent directory):
+Put settings in `pyproject.toml`, or in a separate `.colint.toml`. The layout
+follows ruff's.
 
 ```toml
-warnings_as_errors = false
-docstring_convention = "mkdocs"
+# pyproject.toml
+[tool.colint]
+warnings-as-errors = false
+docstring-convention = "mkdocs"
 # API-002 skips private definitions by default. Private means an underscore-
 # prefixed function or method, or any member of an underscore-prefixed class.
-api002_skip_private_definitions = true
+api002-skip-private-definitions = true
 # Additional Python package roots used to resolve imported Qt model/proxy bases.
 # Relative paths are resolved from this configuration file.
-import_paths = ["../shared-python", "C:/work/company-python"]
+import-paths = ["../shared-python", "C:/work/company-python"]
 
-[rules]
-STY-001 = true
-GUI-001 = false
+[tool.colint.lint]
+select = ["ALL"]
+ignore = ["GUI", "STY-004"]
+
+[tool.colint.lint.per-file-ignores]
+"tests/**" = ["API-002"]
 ```
 
-Every rule is enabled by default. `--strict` enables every rule regardless of
-configuration and treats warnings as errors. Exit status is `0` for clean runs
-and ordinary warnings, `1` for warnings escalated to errors, and `2` whenever
-an error-level finding exists.
+In `.colint.toml`, leave out the `tool.colint` part: `[tool.colint.lint]` becomes
+`[lint]`. If a folder has both files, colint uses only `.colint.toml`.
+To keep the project settings and override individual values, put
+`extend = "pyproject.toml"` at the top of `.colint.toml`.
 
-`docstring_convention = "mkdocs"` enables the MkDocs parameter-markup check.
-`api002_skip_private_definitions = false` makes API-002 lint private functions,
+### Choosing rules
+
+Every rule is enabled by default. Rules can be named by code (`GUI-001`), by name
+(`widget-tooltip`), by group (`GUI`), or with `ALL`. A specific choice beats a
+broad one, so `select = ["GUI-001"]` with `ignore = ["GUI"]` keeps `GUI-001`.
+
+| Setting | Effect |
+| --- | --- |
+| `select` | Enable only these rules. |
+| `extend-select` | Also enable these rules. |
+| `ignore` | Disable these rules. |
+| `per-file-ignores` | Disable rules for files that match a pattern. |
+| `extend-per-file-ignores` | Add patterns to the inherited ones. |
+
+Patterns are relative to the folder containing the configuration that declares
+them. A single `*` stays within one folder. Use `**/` for zero or more folders.
+Start a pattern with `!` to match every other file.
+
+| Pattern | Matches |
+| --- | --- |
+| `*.py` | Python files directly in the configuration folder |
+| `foo/*.py` | Python files directly in `foo` |
+| `foo/**/*.py` | Python files in `foo` and all its subfolders |
+| `settings.py` | A file named `settings.py` at any depth |
+
+### Sharing settings in a monorepo
+
+Each Python file uses the closest configuration above it, and nothing is merged
+unless you ask for it. To build on another configuration, name it with `extend`:
+
+```toml
+# pyproject.toml at the root
+[tool.colint]
+warnings-as-errors = true
+
+[tool.colint.lint]
+ignore = ["GUI", "STY-004"]
+```
+
+```toml
+# packages/viewer/pyproject.toml
+[tool.colint]
+extend = "../../pyproject.toml"
+
+[tool.colint.lint]
+extend-select = ["GUI"]  # Enable what the root disabled.
+ignore = ["API-001"]     # Disable one more rule.
+```
+
+Files in `packages/viewer` get every rule except `STY-004` and `API-001`, and
+warnings still count as errors.
+
+- `extend-select`, `ignore`, and `extend-per-file-ignores` adjust the inherited
+  settings.
+- `select` starts over and drops the inherited rule choices. Any other setting
+  replaces the inherited value.
+- `extend` is relative to the file it is written in. The other file may be a
+  `pyproject.toml` or any file in the `.colint.toml` layout, and may itself use
+  `extend`.
+- Inherited patterns and import paths stay relative to the file that declared
+  them.
+
+### Strict mode, errors, and older settings
+
+Set `strict = true` to start with all rules and treat warnings as errors.
+Use `ignore` for exceptions. For example, this checks every rule except three:
+
+```toml
+[tool.colint]
+strict = true
+
+[tool.colint.lint]
+ignore = ["API-001", "GUI-002", "STY-004"]
+```
+
+In strict mode, `select` starts from all rules even when it lists a subset.
+Set `strict = false` to turn off inherited strict mode. To escalate warnings
+while keeping a narrower selection, use `warnings-as-errors = true`.
+
+The command-line flag `--strict` forces every rule on, including ignored rules,
+and treats warnings as errors. Both modes respect `per-file-ignores`.
+`--config` uses one file for every path.
+
+Exit status is `0` for clean runs and ordinary warnings, `1` for warnings
+escalated to errors, and `2` whenever an error-level finding exists or the
+configuration is invalid. Unknown settings and rules are errors.
+
+Both files accept `snake_case` and `kebab-case` setting names, including
+`extend_select`, `per_file_ignores`, and `extend_per_file_ignores`. Use only
+one spelling of each setting per file. The older `[rules]` table
+(`GUI-001 = false`) still works.
+
+`docstring-convention = "mkdocs"` enables the MkDocs parameter-markup check.
+`api002-skip-private-definitions = false` makes API-002 lint private functions,
 methods, and class members too.
-`import_paths` supplements `PYTHONPATH` when `GUI-002` resolves imported
+`import-paths` supplements `PYTHONPATH` when `GUI-002` resolves imported
 project classes. These roots are used for inheritance discovery only; colint
 does not emit findings for files that were loaded solely from an import path.

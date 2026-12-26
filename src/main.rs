@@ -1,6 +1,9 @@
 #![allow(clippy::too_many_arguments)]
 
+mod config;
+
 use clap::Parser;
+use config::{Config, ConfigResolver};
 use regex::Regex;
 use serde::Serialize;
 use std::{
@@ -95,43 +98,10 @@ struct Cli {
     /// Prepend guidance for reading and suppressing diagnostics
     #[arg(long)]
     include_header: bool,
-    /// Use this configuration file instead of discovering .colint.toml
+    /// Use this configuration file for every path instead of discovering
+    /// .colint.toml or pyproject.toml
     #[arg(long)]
     config: Option<PathBuf>,
-}
-#[derive(serde::Deserialize)]
-struct Config {
-    #[serde(default)]
-    warnings_as_errors: bool,
-    #[serde(default)]
-    rules: HashMap<String, bool>,
-    /// The markup used when referring to parameters in docstrings.
-    #[serde(default = "default_docstring_convention")]
-    docstring_convention: String,
-    /// Whether API-002 skips underscore-prefixed functions, methods, and classes.
-    #[serde(default = "default_api002_skip_private_definitions")]
-    api002_skip_private_definitions: bool,
-    /// Extra package roots used when resolving imported base classes. Paths in
-    /// `.colint.toml` are relative to that file unless already absolute.
-    #[serde(default)]
-    import_paths: Vec<PathBuf>,
-}
-fn default_docstring_convention() -> String {
-    "mkdocs".into()
-}
-fn default_api002_skip_private_definitions() -> bool {
-    true
-}
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            warnings_as_errors: false,
-            rules: HashMap::new(),
-            docstring_convention: default_docstring_convention(),
-            api002_skip_private_definitions: default_api002_skip_private_definitions(),
-            import_paths: Vec::new(),
-        }
-    }
 }
 #[derive(Serialize)]
 struct Finding {
@@ -147,30 +117,45 @@ struct Finding {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let config = read_config(cli.config.as_deref());
-    let files = python_files(&cli.paths);
-    let sources: Vec<_> = files
-        .into_iter()
-        .filter_map(|path| match fs::read_to_string(&path) {
-            Ok(source) => Some((path, source)),
-            Err(e) => {
-                eprintln!("colint: cannot read {}: {e}", path.display());
-                None
+    match run(&cli) {
+        Ok(status) => ExitCode::from(status),
+        Err(error) => {
+            eprintln!("colint: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(cli: &Cli) -> Result<u8, String> {
+    let mut resolver = ConfigResolver::new(cli.config.as_deref())?;
+    let mut sources = Vec::new();
+    let mut configs = Vec::new();
+    for path in python_files(&cli.paths) {
+        match fs::read_to_string(&path) {
+            Ok(source) => {
+                configs.push(resolver.for_file(&path)?);
+                sources.push((path, source));
             }
-        })
-        .collect();
+            Err(e) => eprintln!("colint: cannot read {}: {e}", path.display()),
+        }
+    }
     let mut discovery_sources = sources.clone();
-    discovery_sources.extend(import_path_sources(&config));
+    discovery_sources.extend(import_path_sources(
+        configs.iter().flat_map(|config| &config.import_paths),
+    ));
     let qt_model_classes = qt_model_classes(&discovery_sources);
     let mut findings = Vec::new();
-    for (path, source) in sources {
-        findings.extend(analyze_with_qt_model_classes(
-            &path,
-            &source,
-            &config,
-            cli.strict,
-            &qt_model_classes,
-        ));
+    let mut warnings_as_errors = cli.strict;
+    for ((path, source), config) in sources.iter().zip(&configs) {
+        let found =
+            analyze_with_qt_model_classes(path, source, config, cli.strict, &qt_model_classes);
+        // Projects may differ, so only warnings from a project that asked for
+        // it are escalated.
+        warnings_as_errors |= config.warnings_as_errors
+            && found
+                .iter()
+                .any(|finding| finding.severity == Severity::Warning);
+        findings.extend(found);
     }
     findings.sort_by(|a, b| {
         (&a.path, a.line, a.column, &a.code).cmp(&(&b.path, b.line, b.column, &b.code))
@@ -180,10 +165,7 @@ fn main() -> ExitCode {
     } else {
         print!("{}", format_human_output(&findings, cli.include_header));
     }
-    ExitCode::from(exit_status(
-        &findings,
-        config.warnings_as_errors || cli.strict,
-    ))
+    Ok(exit_status(&findings, warnings_as_errors))
 }
 
 fn format_human_finding(finding: &Finding) -> String {
@@ -240,46 +222,15 @@ fn exit_status(findings: &[Finding], warnings_as_errors: bool) -> u8 {
     }
 }
 
-fn read_config(explicit: Option<&Path>) -> Config {
-    let path = explicit.map(PathBuf::from).or_else(|| {
-        let mut d = std::env::current_dir().ok()?;
-        loop {
-            let p = d.join(".colint.toml");
-            if p.is_file() {
-                return Some(p);
-            }
-            if !d.pop() {
-                return None;
-            }
-        }
-    });
-    let Some(path) = path else {
-        return Config::default();
-    };
-    let mut config: Config = fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| toml::from_str(&s).ok())
-        .unwrap_or_default();
-    let base = path.parent().unwrap_or_else(|| Path::new("."));
-    config.import_paths = config
-        .import_paths
-        .into_iter()
-        .map(|path| {
-            if path.is_absolute() {
-                path
-            } else {
-                base.join(path)
-            }
-        })
-        .collect();
-    config
-}
-
-fn import_path_sources(config: &Config) -> Vec<(PathBuf, String)> {
-    let mut roots = config.import_paths.clone();
+fn import_path_sources<'a>(
+    import_paths: impl Iterator<Item = &'a PathBuf>,
+) -> Vec<(PathBuf, String)> {
+    let mut roots = import_paths.cloned().collect::<Vec<_>>();
     if let Some(paths) = env::var_os("PYTHONPATH") {
         roots.extend(env::split_paths(&paths));
     }
+    roots.sort();
+    roots.dedup();
     python_files(&roots)
         .into_iter()
         .filter_map(|path| fs::read_to_string(&path).ok().map(|source| (path, source)))
@@ -350,6 +301,7 @@ fn analyze_with_qt_model_classes(
         cfg: config,
         strict,
         is_test: is_test_path(path),
+        ignored: config.ignored_rules(path),
         out: Vec::new(),
     };
     let functions = local_return_types(root, src);
@@ -393,6 +345,8 @@ struct Linter<'a> {
     cfg: &'a Config,
     strict: bool,
     is_test: bool,
+    /// Rules that `per-file-ignores` turns off here, even with `--strict`.
+    ignored: HashSet<&'static str>,
     out: Vec<Finding>,
 }
 
@@ -402,7 +356,10 @@ impl<'a> Linter<'a> {
     }
 
     fn report(&mut self, node: Node, code: &str, message: &str) {
-        if !enabled(code, self.cfg, self.strict) || suppressed(node, self.src, code) {
+        if !enabled(code, self.cfg, self.strict)
+            || self.ignored.contains(code)
+            || suppressed(node, self.src, code)
+        {
             return;
         }
         let r = rule(code);
@@ -2432,9 +2389,7 @@ def ignored():
         let config = Config {
             warnings_as_errors: false,
             rules: HashMap::from([("API-005".to_string(), false)]),
-            docstring_convention: default_docstring_convention(),
-            api002_skip_private_definitions: default_api002_skip_private_definitions(),
-            import_paths: Vec::new(),
+            ..Config::default()
         };
         let normal = analyze(
             Path::new("production.py"),
@@ -2536,11 +2491,7 @@ class PublicClass:
                 .count(),
             4
         );
-        assert!(
-            toml::from_str::<Config>("")
-                .unwrap()
-                .api002_skip_private_definitions
-        );
+        assert!(Config::default().api002_skip_private_definitions);
     }
 
     #[test]
@@ -2806,9 +2757,7 @@ class Window:
         let config = Config {
             warnings_as_errors: false,
             rules: HashMap::from([("API-001".to_string(), false)]),
-            docstring_convention: default_docstring_convention(),
-            api002_skip_private_definitions: default_api002_skip_private_definitions(),
-            import_paths: Vec::new(),
+            ..Config::default()
         };
         let source = "def run(value):\n    if not value:\n        return\n    work()\n";
         assert!(!analyze(Path::new("app.py"), source, &config, false)
@@ -2825,8 +2774,7 @@ class Window:
             warnings_as_errors: false,
             rules: HashMap::new(),
             docstring_convention: "google".to_string(),
-            api002_skip_private_definitions: default_api002_skip_private_definitions(),
-            import_paths: Vec::new(),
+            ..Config::default()
         };
         let source = "def create(task):\n    \"\"\"Create *task*.\"\"\"\n";
         assert!(!analyze(Path::new("app.py"), source, &config, false)
