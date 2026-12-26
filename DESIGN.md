@@ -41,13 +41,20 @@ with a before and after snippet, followed by the justification and the details.
 
 ## Configuration and strict mode
 
-`.colint.toml` is discovered from the current directory upward. Its top-level `warnings_as_errors` boolean escalates warning-only results. `[rules]` maps a rule code to `true` or `false`, enabling or disabling it.
+Settings are read from `.colint.toml` or from `[tool.colint]` in `pyproject.toml`, following ruff's layout and names. The older `snake_case` names and the `[rules]` table remain supported.
 
-`api002_skip_private_definitions` defaults to `true`. It skips API-002 for
+- Both files are read into one Rust type, so they support the same settings. Tests in `src/config.rs` list every setting without a catch-all, so a new one does not compile until it is checked in both files.
+- Each analyzed file uses the closest configuration above it. In one folder, `.colint.toml` beats `pyproject.toml`, and a `pyproject.toml` without `[tool.colint]` is skipped. A file with no configuration above it uses the one found from the current directory.
+- Configurations are merged only through `extend`, which names one other file. `select` replaces the inherited rules; `extend-select`, `ignore`, and `extend-per-file-ignores` adjust them; any other setting replaces the inherited value.
+- `per-file-ignores` patterns are relative to the file that declares them.
+- Invalid TOML, unknown settings, unknown rules, a missing `extend` target, and an `extend` loop are errors. They are never silently replaced by the defaults.
+- `warnings-as-errors` escalates only warnings in files whose configuration sets it.
+
+`api002-skip-private-definitions` defaults to `true`. It skips API-002 for
 underscore-prefixed functions and methods, plus every member of an
 underscore-prefixed class. Set it to `false` to lint those definitions.
 
-`--strict` overrides individual rule disables, enables every registered rule, and treats warnings as errors.
+`--strict` enables every registered rule, including ignored ones, and treats warnings as errors. It respects `per-file-ignores`, which record deliberate exceptions.
 
 ## Exit statuses
 
@@ -55,7 +62,7 @@ underscore-prefixed class. Set it to `false` to lint those definitions.
 | --- | --- |
 | 0 | No errors; warnings are permitted unless escalated. |
 | 1 | Warnings only, escalated through `warnings_as_errors` or `--strict`. |
-| 2 | At least one native error-level finding. |
+| 2 | At least one native error-level finding, or an invalid configuration. |
 
 ## Suppressions
 

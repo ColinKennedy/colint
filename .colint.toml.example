@@ -1,10 +1,20 @@
+# The same settings work in pyproject.toml, under [tool.colint] and
+# [tool.colint.lint].
+
+# Build on another configuration, such as the one at the root of a monorepo.
+# extend = "../pyproject.toml"
+
 # Warnings remain successful unless this is true.
-warnings_as_errors = false
+warnings-as-errors = false
 
 # Currently supported: "mkdocs". In MkDocs docstrings, parameters are written
 # as `parameter`, not *parameter*.
-docstring_convention = "mkdocs"
+docstring-convention = "mkdocs"
 
-# Set any rule to false to disable it. --strict overrides these choices.
-[rules]
-# STY-001 = false
+# Rules can be given as a code, a name, a group such as "GUI", or "ALL".
+[lint]
+select = ["ALL"]
+ignore = []
+
+[lint.per-file-ignores]
+# "tests/**" = ["API-002"]
