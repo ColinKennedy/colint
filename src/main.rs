@@ -2284,6 +2284,8 @@ fn imported_aliases(statement: Node, src: &str) -> Vec<(String, String)> {
 }
 
 #[cfg(test)]
+mod documentation_tests;
+#[cfg(test)]
 mod permutation_tests;
 
 #[cfg(test)]

@@ -32,6 +32,13 @@ organization), and `GUI` (Qt/PySide widgets).
 
 `API-004` recommends `None` for a not-found result and requires a return annotation that includes `None`, including unions with other result types. `API-003` only compares direct calls to functions defined in the same parsed module; imported symbols are deliberately out of scope. `STY-002` applies only to ordinary pytest equality assertions. `DOC-002` follows Google-style `Raises:` documentation and permits it only where the function itself directly raises. `API-002` identifies the queried parameter(s) and, when it can identify a direct consumer, the function to which the queried value should be lofted. `GUI-001` applies to widget instances, not custom widget-class definitions or their constructors. `API-007` accepts any statement beside the re-raise, but not a comment. `API-008` requires a `# NOTE: reason` comment, whatever exception type is caught. `API-009` reports only `Exception` and `BaseException`.
 
+## Rule documentation
+
+Every rule has a page at `docs/rules/<code>.md`, linked from the README. It opens
+with a before and after snippet, followed by the justification and the details.
+`src/documentation_tests.rs` enforces this and runs colint on the snippets: each
+"before" must report only its own rule, and each "after" must report nothing.
+
 ## Configuration and strict mode
 
 `.colint.toml` is discovered from the current directory upward. Its top-level `warnings_as_errors` boolean escalates warning-only results. `[rules]` maps a rule code to `true` or `false`, enabling or disabling it.

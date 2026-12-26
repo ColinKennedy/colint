@@ -45,101 +45,45 @@ The complete agreed rule and behavior contract is in [DESIGN.md](DESIGN.md).
 ## Checks
 
 Rule codes are grouped by check category. Each group's number restarts at 1.
+Each code links to a page with a before and after example, the reasoning behind
+the rule, and exactly what it reports.
 
 ### API — Function Design & Correctness
 
 | Code | Rule | Severity | Justification |
 | --- | --- | --- | --- |
-| API-001 | predicate-in-function | warning | A conditional no-op hides control flow the caller should own. |
-| API-002 | loft-from-caller | warning | Passing a whole object hides the one value the callee needs. |
-| API-003 | redundant-type-hint | error | A duplicated annotation can silently drift from the real type. |
-| API-004 | empty-string-return | error | An empty string return is easily confused with a real value. |
-| API-005 | assert-in-production | error | `python -O` strips asserts, silently disabling the check. |
-| API-006 | none-polymorphism | warning | Treating `None` as falsy avoids a second, redundant check. |
-| API-007 | bare-reraise | warning | A handler that only re-raises adds nothing; log or remove it. |
-| API-008 | silent-pass | warning | An unexplained `pass` hides errors; say why it is safe to ignore. |
-| API-009 | broad-suppress | warning | Suppressing `Exception` also hides typos and real bugs. |
+| [API-001](https://github.com/ColinKennedy/colint/blob/master/docs/rules/API-001.md) | predicate-in-function | warning | A conditional no-op hides control flow the caller should own. |
+| [API-002](https://github.com/ColinKennedy/colint/blob/master/docs/rules/API-002.md) | loft-from-caller | warning | Passing a whole object hides the one value the callee needs. |
+| [API-003](https://github.com/ColinKennedy/colint/blob/master/docs/rules/API-003.md) | redundant-type-hint | error | A duplicated annotation can silently drift from the real type. |
+| [API-004](https://github.com/ColinKennedy/colint/blob/master/docs/rules/API-004.md) | empty-string-return | error | An empty string return is easily confused with a real value. |
+| [API-005](https://github.com/ColinKennedy/colint/blob/master/docs/rules/API-005.md) | assert-in-production | error | `python -O` strips asserts, silently disabling the check. |
+| [API-006](https://github.com/ColinKennedy/colint/blob/master/docs/rules/API-006.md) | none-polymorphism | warning | Treating `None` as falsy avoids a second, redundant check. |
+| [API-007](https://github.com/ColinKennedy/colint/blob/master/docs/rules/API-007.md) | bare-reraise | warning | A handler that only re-raises adds nothing; log or remove it. |
+| [API-008](https://github.com/ColinKennedy/colint/blob/master/docs/rules/API-008.md) | silent-pass | warning | An unexplained `pass` hides errors; say why it is safe to ignore. |
+| [API-009](https://github.com/ColinKennedy/colint/blob/master/docs/rules/API-009.md) | broad-suppress | warning | Suppressing `Exception` also hides typos and real bugs. |
 
 ### DOC — Documentation
 
 | Code | Rule | Severity | Justification |
 | --- | --- | --- | --- |
-| DOC-001 | docstring-convention | warning | Inconsistent parameter markup breaks generated documentation. |
-| DOC-002 | direct-raises-only | error | Documenting inherited raises hides which errors this call owns. |
+| [DOC-001](https://github.com/ColinKennedy/colint/blob/master/docs/rules/DOC-001.md) | docstring-convention | warning | Inconsistent parameter markup breaks generated documentation. |
+| [DOC-002](https://github.com/ColinKennedy/colint/blob/master/docs/rules/DOC-002.md) | direct-raises-only | error | Documenting inherited raises hides which errors this call owns. |
 
 ### STY — Style & Organization
 
 | Code | Rule | Severity | Justification |
 | --- | --- | --- | --- |
-| STY-001 | nested-import | error | Nested imports hide dependencies and cost every call to reload. |
-| STY-002 | pytest-expected-left | warning | Expected-first assertions give clearer, consistent failures. |
-| STY-003 | logging-dynamic-quote | warning | Unquoted placeholders hide whitespace or empty values in logs. |
-| STY-004 | module-order | warning | A fixed layout makes every module easier to scan and navigate. |
+| [STY-001](https://github.com/ColinKennedy/colint/blob/master/docs/rules/STY-001.md) | nested-import | error | Nested imports hide dependencies and delay import errors. |
+| [STY-002](https://github.com/ColinKennedy/colint/blob/master/docs/rules/STY-002.md) | pytest-expected-left | warning | Expected-first assertions give clearer, consistent failures. |
+| [STY-003](https://github.com/ColinKennedy/colint/blob/master/docs/rules/STY-003.md) | logging-dynamic-quote | warning | Unquoted placeholders hide whitespace or empty values in logs. |
+| [STY-004](https://github.com/ColinKennedy/colint/blob/master/docs/rules/STY-004.md) | module-order | warning | A fixed layout makes every module easier to scan and navigate. |
 
 ### GUI — Qt/PySide Widgets
 
 | Code | Rule | Severity | Justification |
 | --- | --- | --- | --- |
-| GUI-001 | widget-tooltip | warning | A missing tooltip leaves users without in-app guidance. |
-| GUI-002 | qt-model-parent | error | Without a parent, Qt cannot manage the model's lifetime. |
-
-### Rule details
-
-- **Test code** (API-005 allows `assert`, STY-002 applies) is a file named
-  `test_*.py`, `*_test.py`, `test.py`, `tests.py`, or `conftest.py`, or any
-  file below a `test`, `tests`, or `testing` directory. Names that merely
-  contain "test", such as `latest.py` or `contest/`, are production code.
-- **API-001** reports a function whose first statement (after any docstring)
-  is an `if` without `elif`/`else` whose only body statement is `return`.
-- **API-002** counts real references to each parameter (not text in strings
-  or comments) and handles defaults, annotations, and multi-line calls when
-  naming the consumer. Methods decorated with `@override` are skipped because
-  their signatures are fixed by the base class.
-- **API-003** compares annotations ignoring whitespace, comments, trailing
-  commas, and quoting. `self.method()`/`cls.method()` calls are compared with
-  methods; plain calls with functions. `await` is unwrapped.
-- **API-004** recognizes any empty `str` literal (`""`, `''`, `u""`, `r""`,
-  ``, parenthesized or implicitly concatenated) and ignores returns in
-  nested functions. `Optional[...]`/`Union[..., None]` count as including
-  `None`.
-- **API-006** reports `x is None`/`x is not None` in `if`/`elif` conditions
-  when `x` is a parameter or annotated local declared `X | None`,
-  `None | X`, `Optional[X]`, or `Union[X, None]`.
-- **API-007** reports each `except` clause whose only statement is `raise`, or
-  `raise error` for `except ... as error`. Any other statement satisfies it;
-  comments do not. Raising a different exception or using `raise ... from ...`
-  is allowed.
-- **API-008** reports `except` clauses containing only `pass` or `...`. A
-  `# NOTE: reason` comment (any case) from the `except` line through the `pass`
-  line permits it.
-- **API-009** reports `contextlib.suppress(...)`, including `suppress` imported
-  from `contextlib`, when given `Exception` or `BaseException`.
-- **DOC-001** checks the function's own docstring (including raw strings) for
-  `*parameter*` or `**parameter**` markup.
-- **DOC-002** reads the Google-style `Raises:` section of the function's own
-  docstring and reports each documented exception that the function does not
-  raise directly. A bare `raise` re-raises the enclosing `except` types, and a
-  documented base class covers a raised subclass defined in the same module.
-- **STY-001** applies only inside functions and classes; module-level
-  `if TYPE_CHECKING:` and `try:`/`except ImportError:` imports are not nested.
-  A justification comment must start with `NOTE` (any case).
-- **STY-003** checks the message argument of `debug`/`info`/`warning`/
-  `error`/`exception`/`critical`/`log` calls on `logging`, `logger`, `log`,
-  `LOGGER`, `self._log`, `logging.getLogger(...)`, and similar receivers.
-  `%s` and `%(name)s` must be wrapped in matching quotes; `%r` already shows
-  quotes, and `%%` is a literal percent sign.
-- **STY-004** expects globals, then classes, then functions. Decorated
-  definitions are classified by what they decorate, comments are ignored, and
-  an `if __name__ == "__main__":` block may close the module.
-- **GUI-001** reports each widget assignment (named `*Widget`, `*Button`,
-  `*Label`, `*ComboBox`, or a local `QWidget` subclass) that has no reachable
-  `setToolTip(...)` and no non-empty `toolTip=` keyword. Within a class, every
-  method reachable through `self.` calls from, or leading to, the constructing
-  method counts. A `# no tooltip: reason` comment exempts the scope.
-- **GUI-002** treats `parent=self` or any non-literal positional argument as a
-  parent. Constructing a project model subclass also requires a parent.
-  Subclass initializers may forward `parent` by position, keyword,
-  `*args`/`**kwargs`, `super(Class, self).__init__`, or `Base.__init__(self, ...)`.
+| [GUI-001](https://github.com/ColinKennedy/colint/blob/master/docs/rules/GUI-001.md) | widget-tooltip | warning | A missing tooltip leaves users without in-app guidance. |
+| [GUI-002](https://github.com/ColinKennedy/colint/blob/master/docs/rules/GUI-002.md) | qt-model-parent | error | Without a parent, Qt cannot manage the model's lifetime. |
 
 ## Configuration
 
