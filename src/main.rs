@@ -41,7 +41,7 @@ const RULES: &[Rule] = &[
     Rule::new("STY-003", "logging-dynamic-quote", Severity::Warning, "Wrap a logging placeholder in quotes, for example `message \"%s\"`."),
     Rule::new("STY-004", "module-order", Severity::Warning, "Keep module declarations ordered as globals, classes, then functions."),
     // GUI — Qt/PySide widgets
-    Rule::new("GUI-001", "widget-tooltip", Severity::Warning, "Set a non-empty static tooltip, or add a comment explaining why no tooltip is appropriate."),
+    Rule::new("GUI-001", "widget-tooltip", Severity::Warning, "Set a non-empty static tooltip, or explain why the widget has none with `# NOTE: reason` directly above it."),
     Rule::new("GUI-002", "qt-model-parent", Severity::Error, "Construct Qt models and proxies with a parent; subclasses should forward parent to super().__init__()."),
 ];
 
@@ -208,7 +208,8 @@ names with `# colint: ignore[STY-001,API-005]` or\n\
 `# colint: ignore[nested-import]`. For STY-001 nested imports, use\n\
 `# NOTE: reason` immediately above one import or an import group; blank lines\n\
 do not end that group. For API-008 silent passes, use `# NOTE: reason` inside\n\
-the except clause.\n\n";
+the except clause. For GUI-001 widgets without a tooltip, use it directly above\n\
+the widget.\n\n";
 
 fn format_human_output(findings: &[Finding], include_header: bool) -> String {
     let mut output = String::new();
@@ -948,11 +949,7 @@ impl<'a> Linter<'a> {
             regex::escape(name).replace(r"\.", r"\s*\.\s*")
         ))
         .expect("escaped widget name is a valid regex");
-        let exempt = static_regex!(r"(?im)#[^\n]*\bno tooltip\b");
-        if !scope
-            .iter()
-            .any(|s| tooltip.is_match(s) || exempt.is_match(s))
-        {
+        if !scope.iter().any(|s| tooltip.is_match(s)) && !widget_has_note(assignment, self.src) {
             let message =
                 format!("widget `{target}` has no static tooltip on every construction path");
             self.report(assignment, "GUI-001", &message);
@@ -1870,16 +1867,25 @@ fn is_attribute_of(node: Node, object: &str, attribute: &str, src: &str) -> bool
 /// line of the last statement. Tree-sitter may attach a trailing comment
 /// outside the clause, so comments are looked up by row from the root.
 fn handler_has_note(clause: Node, statements: &[Node], src: &str) -> bool {
-    let note = static_regex!(r"(?i)^#+\s*note\s*:\s*\S");
-    let Some(last) = statements.last() else {
-        return false;
-    };
-    let root = tree_root(clause);
+    statements
+        .last()
+        .is_some_and(|last| has_note_between(clause, *last, src))
+}
+
+/// Whether a comment is `# NOTE: reason`, with a reason.
+fn is_reasoned_note(comment: &str) -> bool {
+    static_regex!(r"(?i)^#+\s*note\s*:\s*\S").is_match(comment)
+}
+
+/// Whether a `# NOTE: reason` comment lies on any line from the start of
+/// `first` to the end of `last`.
+fn has_note_between(first: Node, last: Node, src: &str) -> bool {
+    let root = tree_root(first);
     let mut comments = Vec::new();
-    for row in clause.start_position().row..=last.end_position().row {
+    for row in first.start_position().row..=last.end_position().row {
         collect_comments_on_row(root, row, src, &mut comments);
     }
-    comments.iter().any(|comment| note.is_match(comment))
+    comments.into_iter().any(is_reasoned_note)
 }
 
 /// Names bound to `suppress` by `from contextlib import ...`.
@@ -1928,13 +1934,18 @@ fn nested_import_has_note(import: Node, src: &str) -> bool {
 
 fn preceding_comments_have_note(node: Node, src: &str) -> bool {
     let note = static_regex!(r"(?i)^#+\s*note\b");
+    preceding_comments(node, src).any(|line| note.is_match(line))
+}
+
+/// The comment lines directly above a statement, nearest first. Blank lines
+/// are skipped.
+fn preceding_comments<'a>(node: Node, src: &'a str) -> impl Iterator<Item = &'a str> {
     src[..node.start_byte()]
         .lines()
         .rev()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .take_while(|line| line.starts_with('#'))
-        .any(|line| note.is_match(line))
 }
 
 // STY-003 helpers -----------------------------------------------------------
@@ -2038,6 +2049,13 @@ fn is_main_guard(node: Node, src: &str) -> bool {
 // GUI-001 helpers -----------------------------------------------------------
 
 const WIDGET_SUFFIXES: &[&str] = &["Widget", "Button", "Label", "ComboBox"];
+
+/// Whether `# NOTE: reason` directly above a widget assignment, or on one of
+/// its lines, explains why the widget has no tooltip.
+fn widget_has_note(assignment: Node, src: &str) -> bool {
+    has_note_between(assignment, assignment, src)
+        || preceding_comments(assignment, src).any(is_reasoned_note)
+}
 
 fn is_widget_class(name: &str, custom: &HashSet<String>) -> bool {
     custom.contains(name)

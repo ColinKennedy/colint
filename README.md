@@ -35,6 +35,7 @@ For a nested import (STY-001), use `# NOTE: reason` immediately above the
 import or contiguous import group; blank lines do not split that group. Use
 this NOTE form for any intentional nested import, especially generated code.
 For a silent `pass` (API-008), put `# NOTE: reason` inside the except clause.
+For a widget without a tooltip (GUI-001), put it directly above the widget.
 
 Pass `--include-header` to prepend this suppression guidance to ordinary
 human-readable output. The header is not included by default and is never
