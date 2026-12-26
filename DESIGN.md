@@ -46,7 +46,7 @@ Settings are read from `.colint.toml` or from `[tool.colint]` in `pyproject.toml
 - Both files are read into one Rust type, so they support the same settings. Tests in `src/config.rs` list every setting without a catch-all, so a new one does not compile until it is checked in both files.
 - Each analyzed file uses the closest configuration above it. In one folder, `.colint.toml` beats `pyproject.toml`, and a `pyproject.toml` without `[tool.colint]` is skipped. A file with no configuration above it uses the one found from the current directory.
 - Configurations are merged only through `extend`, which names one other file. `select` replaces the inherited rules; `extend-select`, `ignore`, and `extend-per-file-ignores` adjust them; any other setting replaces the inherited value.
-- `per-file-ignores` patterns are relative to the file that declares them.
+- `per-file-ignores` patterns are relative to the folder of the file that declares them. A single `*` cannot cross a directory separator. `**/` matches zero or more directories. A bare filename such as `settings.py` matches at any depth.
 - Invalid TOML, unknown settings, unknown rules, a missing `extend` target, and an `extend` loop are errors. They are never silently replaced by the defaults.
 - `warnings-as-errors` escalates only warnings in files whose configuration sets it.
 

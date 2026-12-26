@@ -5,7 +5,7 @@
 //! only builds on another one when it names it with `extend`.
 
 use super::RULES;
-use globset::{Glob, GlobMatcher};
+use globset::{GlobBuilder, GlobMatcher};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -64,17 +64,19 @@ pub(crate) struct FileIgnore {
     /// The folder of the configuration file that declared the pattern.
     base: PathBuf,
     pattern: GlobMatcher,
+    match_basename: bool,
     negated: bool,
     codes: Vec<&'static str>,
 }
 
 impl FileIgnore {
-    /// Like ruff, a pattern matches either the file's name or its path from
-    /// the configuration file's folder.
+    /// Keep filename matching for names like `settings.py`. Star patterns
+    /// match the relative path so `*.py` cannot bypass directory boundaries.
     fn applies_to(&self, path: &Path) -> bool {
-        let matches_name = path
-            .file_name()
-            .is_some_and(|name| self.pattern.is_match(name));
+        let matches_name = self.match_basename
+            && path
+                .file_name()
+                .is_some_and(|name| self.pattern.is_match(name));
         let matches_path = path
             .strip_prefix(&self.base)
             .is_ok_and(|relative| self.pattern.is_match(relative));
@@ -382,7 +384,11 @@ fn file_ignores(
                 Some(glob) => (glob, true),
                 None => (pattern.as_str(), false),
             };
-            let glob = Glob::new(glob).map_err(|error| error.to_string())?;
+            let match_basename = !glob.contains(['*', '/', '\\']);
+            let glob = GlobBuilder::new(glob)
+                .literal_separator(true)
+                .build()
+                .map_err(|error| error.to_string())?;
             let mut codes = Vec::new();
             for selector in selectors {
                 codes.extend(parse_selector(selector)?.1);
@@ -390,6 +396,7 @@ fn file_ignores(
             Ok(FileIgnore {
                 base: folder.to_path_buf(),
                 pattern: glob.compile_matcher(),
+                match_basename,
                 negated,
                 codes,
             })
@@ -743,6 +750,25 @@ mod tests {
             assert!(config.rules[enabled], "{lint}");
             assert!(!config.rules[disabled], "{lint}");
         }
+    }
+
+    #[test]
+    fn single_stars_are_shallow_and_double_stars_include_zero_or_more_folders() {
+        let project = Project::new(&[(
+            "pyproject.toml",
+            r#"
+            [tool.colint.lint.per_file_ignores]
+            "*.py" = ["API-001"]
+            "foo/*.py" = ["API-002"]
+            "foo/**/*.py" = ["API-005"]
+        "#,
+        )]);
+        assert_eq!(project.ignored("app.py"), ["API-001"]);
+        assert_eq!(project.ignored("foo/app.py"), ["API-002", "API-005"]);
+        assert_eq!(project.ignored("foo/deep/app.py"), ["API-005"]);
+        assert_eq!(project.ignored("foo/a/b/app.py"), ["API-005"]);
+        assert!(project.ignored("other/foo/app.py").is_empty());
+        assert!(project.ignored("foo/deep/app.txt").is_empty());
     }
 
     #[test]

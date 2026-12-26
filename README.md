@@ -130,8 +130,16 @@ broad one, so `select = ["GUI-001"]` with `ignore = ["GUI"]` keeps `GUI-001`.
 | `per-file-ignores` | Disable rules for files that match a pattern. |
 | `extend-per-file-ignores` | Add patterns to the inherited ones. |
 
-A pattern matches a file's name or its path from the configuration file's folder.
-Start it with `!` to match every other file.
+Patterns are relative to the folder containing the configuration that declares
+them. A single `*` stays within one folder. Use `**/` for zero or more folders.
+Start a pattern with `!` to match every other file.
+
+| Pattern | Matches |
+| --- | --- |
+| `*.py` | Python files directly in the configuration folder |
+| `foo/*.py` | Python files directly in `foo` |
+| `foo/**/*.py` | Python files in `foo` and all its subfolders |
+| `settings.py` | A file named `settings.py` at any depth |
 
 ### Sharing settings in a monorepo
 
