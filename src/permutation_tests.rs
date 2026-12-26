@@ -1233,6 +1233,93 @@ fn api007_permutations() {
             "#,
             ],
         ),
+        case(
+            "API-007",
+            "app.py",
+            2,
+            &[r#"
+            try:
+                work()
+            except TypeError:
+                raise
+            except ValueError as error:
+                # Nothing below handles it differently.
+                raise error
+            "#],
+        ),
+        case(
+            "API-007",
+            "app.py",
+            1,
+            &[
+                r#"
+            try:
+                work()
+            except KeyboardInterrupt:
+                raise
+            except TypeError:
+                log()
+            except ValueError:
+                raise
+            else:
+                finish()
+            "#,
+                r#"
+            try:
+                try:
+                    work()
+                except ValueError:
+                    raise
+            except Exception:
+                log()
+            "#,
+            ],
+        ),
+        case(
+            "API-007",
+            "app.py",
+            0,
+            &[
+                r#"
+            try:
+                work()
+            except KeyboardInterrupt:
+                raise
+            except BaseException:
+                log()
+            "#,
+                r#"
+            try:
+                work()
+            except KeyboardInterrupt:
+                raise
+            # Everything else is logged.
+            except:
+                log()
+            finally:
+                close()
+            "#,
+                r#"
+            try:
+                work()
+            except KeyError:
+                raise
+            except IndexError as error:
+                raise error
+            except LookupError:
+                # NOTE: Optional.
+                pass
+            "#,
+                r#"
+            try:
+                work()
+            except* TypeError:
+                raise
+            except* Exception:
+                log()
+            "#,
+            ],
+        ),
     ]);
 }
 
@@ -2485,7 +2572,7 @@ fn gui001_permutations() {
             "#,
                 r#"
             def build():
-                # No tooltip: the icon is self-explanatory.
+                # NOTE: The icon is self-explanatory.
                 button = QPushButton()
             "#,
                 r#"
@@ -2523,6 +2610,75 @@ fn gui001_permutations() {
                 r#"
             widget = CustomClass()
             widget.setToolTip("Tip")
+            "#,
+            ],
+        ),
+        case(
+            "GUI-001",
+            "app.py",
+            0,
+            &[
+                r#"
+            def build():
+                button = QPushButton()  # NOTE: The icon is self-explanatory.
+            "#,
+                r#"
+            def build():
+                # NOTE: The icon is self-explanatory, so
+                # a tooltip adds nothing.
+                button = QPushButton()
+            "#,
+                r#"
+            def build():
+                button = QPushButton(
+                    icon,  # note: The icon is self-explanatory.
+                )
+            "#,
+                r#"
+            class Window:
+                def __init__(self):
+                    # NOTE: Only shows the text next to it.
+                    self._label = QLabel()
+            "#,
+            ],
+        ),
+        case(
+            "GUI-001",
+            "app.py",
+            1,
+            &[
+                r#"
+            def build():
+                # no tooltip: The icon is self-explanatory.
+                button = QPushButton()
+            "#,
+                r#"
+            def build():
+                # TODO: There is no tooltip yet.
+                button = QPushButton()
+            "#,
+                r#"
+            def build():
+                # NOTE:
+                button = QPushButton()
+            "#,
+                r#"
+            def build():
+                # NOTE: This only covers the first widget.
+                first = QPushButton()
+                second = QPushButton()
+            "#,
+                r#"
+            def build():
+                # NOTE: This describes the next call.
+                prepare()
+                button = QPushButton()
+            "#,
+                r#"
+            def build():
+                button = QPushButton()
+                # NOTE: This comes too late.
+                prepare()
             "#,
             ],
         ),
