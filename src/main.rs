@@ -29,6 +29,9 @@ const RULES: &[Rule] = &[
     Rule::new("API-004", "empty-string-return", Severity::Error, "Return None for a not-found result and include None in the return annotation."),
     Rule::new("API-005", "assert-in-production", Severity::Error, "Raise an explicit exception instead of assert in non-test code."),
     Rule::new("API-006", "none-polymorphism", Severity::Warning, "Prefer a polymorphic truthiness check (`if value:`) for a Foo | None value."),
+    Rule::new("API-007", "bare-reraise", Severity::Warning, "Do something before re-raising, such as logging the exception, or remove the except clause."),
+    Rule::new("API-008", "silent-pass", Severity::Warning, "Explain why the exception is ignored with `# NOTE: reason`, or use `contextlib.suppress(...)`."),
+    Rule::new("API-009", "broad-suppress", Severity::Warning, "Pass only the specific exceptions that are safe to ignore to `contextlib.suppress(...)`."),
     // DOC — documentation
     Rule::new("DOC-001", "docstring-convention", Severity::Warning, "Use the configured docstring markup for parameters mentioned in the summary."),
     Rule::new("DOC-002", "direct-raises-only", Severity::Error, "Document Raises only for exceptions raised directly by this function."),
@@ -204,7 +207,8 @@ Suppress a finding on its line with `# noqa`, or selected codes or rule\n\
 names with `# colint: ignore[STY-001,API-005]` or\n\
 `# colint: ignore[nested-import]`. For STY-001 nested imports, use\n\
 `# NOTE: reason` immediately above one import or an import group; blank lines\n\
-do not end that group.\n\n";
+do not end that group. For API-008 silent passes, use `# NOTE: reason` inside\n\
+the except clause.\n\n";
 
 fn format_human_output(findings: &[Finding], include_header: bool) -> String {
     let mut output = String::new();
@@ -351,6 +355,7 @@ fn analyze_with_qt_model_classes(
     let methods = local_method_return_types(root, src);
     let widget_classes = custom_widget_classes(root, src);
     let class_bases = local_class_bases(root, src);
+    let suppress_names = suppress_names(root, src);
     walk(root, &mut |n| match n.kind() {
         "import_statement" | "import_from_statement" => lint.check_nested_import(n),
         "assert_statement" => {
@@ -365,6 +370,11 @@ fn analyze_with_qt_model_classes(
             lint.check_logging_call(n);
             lint.check_model_construction(n, qt_model_classes);
             lint.check_empty_tooltip(n);
+            lint.check_broad_suppress(n, &suppress_names);
+        }
+        "except_clause" | "except_group_clause" => {
+            lint.check_bare_reraise(n);
+            lint.check_silent_pass(n);
         }
         "function_definition" => lint.check_function(n, &class_bases),
         "class_definition" => lint.check_qt_model_subclass(n, qt_model_classes),
@@ -655,6 +665,77 @@ impl<'a> Linter<'a> {
                 collapse_whitespace(self.text(comparison))
             );
             self.report(comparison, "API-006", &message);
+        }
+    }
+
+    // API-007 -------------------------------------------------------------
+
+    /// Reports a handler whose only statement re-raises the caught exception,
+    /// as `raise` or as `raise error` for `except ... as error`. Raising a
+    /// different exception, or adding a `from` cause, changes the error.
+    fn check_bare_reraise(&mut self, clause: Node) {
+        let statements = handler_statements(clause);
+        let [statement] = statements.as_slice() else {
+            return;
+        };
+        if statement.kind() != "raise_statement" {
+            return;
+        }
+        let reraises = match code_children(*statement).as_slice() {
+            [] => true,
+            [value] => except_alias(clause, self.src) == Some(self.text(unparen(*value))),
+            _ => false,
+        };
+        if reraises {
+            self.report(
+                clause,
+                "API-007",
+                "except clause only re-raises the exception",
+            );
+        }
+    }
+
+    // API-008 -------------------------------------------------------------
+
+    /// Reports a handler that only contains `pass` or `...`. A NOTE comment
+    /// justifies it.
+    fn check_silent_pass(&mut self, clause: Node) {
+        let statements = handler_statements(clause);
+        if statements.is_empty() || !statements.iter().all(|s| is_no_op(*s)) {
+            return;
+        }
+        if !handler_has_note(clause, &statements, self.src) {
+            self.report(
+                clause,
+                "API-008",
+                "except clause silently discards the exception without a NOTE comment",
+            );
+        }
+    }
+
+    // API-009 -------------------------------------------------------------
+
+    fn check_broad_suppress(&mut self, call: Node, suppress_names: &HashSet<String>) {
+        let (Some(function), Some(arguments)) = (
+            call.child_by_field_name("function"),
+            call.child_by_field_name("arguments"),
+        ) else {
+            return;
+        };
+        let is_suppress = match function.kind() {
+            "identifier" => suppress_names.contains(self.text(function)),
+            _ => is_attribute_of(function, "contextlib", "suppress", self.src),
+        };
+        if is_suppress
+            && code_children(arguments)
+                .into_iter()
+                .any(|argument| is_broad_exception(argument, self.src))
+        {
+            self.report(
+                call,
+                "API-009",
+                "contextlib.suppress silently discards every error",
+            );
         }
     }
 
@@ -1239,15 +1320,18 @@ fn class_methods<'t>(class_body: Node<'t>, src: &str) -> HashMap<String, Node<'t
 /// `# noqa` inside a string literal does not hide anything.
 fn suppressed(node: Node, src: &str, code: &str) -> bool {
     let row = node.start_position().row;
-    let mut root = node;
-    while let Some(parent) = root.parent() {
-        root = parent;
-    }
     let mut comments = Vec::new();
-    collect_comments_on_row(root, row, src, &mut comments);
+    collect_comments_on_row(tree_root(node), row, src, &mut comments);
     comments
         .iter()
         .any(|comment| comment_suppresses(comment, code))
+}
+
+fn tree_root(mut node: Node) -> Node {
+    while let Some(parent) = node.parent() {
+        node = parent;
+    }
+    node
 }
 
 fn collect_comments_on_row<'a>(node: Node, row: usize, src: &'a str, out: &mut Vec<&'a str>) {
@@ -1710,6 +1794,89 @@ fn is_same_or_subclass(
         }
     }
     false
+}
+
+// Exception handling helpers (API-007, API-008, API-009) ---------------------
+
+fn handler_statements(clause: Node) -> Vec<Node> {
+    code_children(clause)
+        .into_iter()
+        .find(|child| child.kind() == "block")
+        .map(code_children)
+        .unwrap_or_default()
+}
+
+/// The `error` in `except ValueError as error:`.
+fn except_alias<'a>(clause: Node, src: &'a str) -> Option<&'a str> {
+    code_children(clause)
+        .into_iter()
+        .find(|child| child.kind() == "as_pattern")?
+        .child_by_field_name("alias")
+        .map(|alias| text(alias, src))
+}
+
+/// Whether a statement is `pass` or `...`.
+fn is_no_op(statement: Node) -> bool {
+    match statement.kind() {
+        "pass_statement" => true,
+        "expression_statement" => {
+            matches!(code_children(statement).as_slice(), [value] if value.kind() == "ellipsis")
+        }
+        _ => false,
+    }
+}
+
+fn is_broad_exception(node: Node, src: &str) -> bool {
+    let node = unparen(node);
+    ["Exception", "BaseException"].iter().any(|name| {
+        (node.kind() == "identifier" && text(node, src) == *name)
+            || is_attribute_of(node, "builtins", name, src)
+    })
+}
+
+/// Whether `node` is exactly `object.attribute`, ignoring whitespace.
+fn is_attribute_of(node: Node, object: &str, attribute: &str, src: &str) -> bool {
+    let field_is = |field: &str, expected: &str| {
+        node.child_by_field_name(field)
+            .is_some_and(|child| text(child, src) == expected)
+    };
+    node.kind() == "attribute" && field_is("object", object) && field_is("attribute", attribute)
+}
+
+/// Whether a `# NOTE: reason` comment lies between the `except` line and the
+/// line of the last statement. Tree-sitter may attach a trailing comment
+/// outside the clause, so comments are looked up by row from the root.
+fn handler_has_note(clause: Node, statements: &[Node], src: &str) -> bool {
+    let note = static_regex!(r"(?i)^#+\s*note\s*:\s*\S");
+    let Some(last) = statements.last() else {
+        return false;
+    };
+    let root = tree_root(clause);
+    let mut comments = Vec::new();
+    for row in clause.start_position().row..=last.end_position().row {
+        collect_comments_on_row(root, row, src, &mut comments);
+    }
+    comments.iter().any(|comment| note.is_match(comment))
+}
+
+/// Names bound to `suppress` by `from contextlib import ...`.
+fn suppress_names(root: Node, src: &str) -> HashSet<String> {
+    let mut names = HashSet::new();
+    walk(root, &mut |node| {
+        if node.kind() == "import_from_statement"
+            && node
+                .child_by_field_name("module_name")
+                .is_some_and(|module| text(module, src) == "contextlib")
+        {
+            names.extend(
+                imported_aliases(node, src)
+                    .into_iter()
+                    .filter(|(original, _)| original == "suppress")
+                    .map(|(_, alias)| alias),
+            );
+        }
+    });
+    names
 }
 
 // STY-001 helpers -----------------------------------------------------------

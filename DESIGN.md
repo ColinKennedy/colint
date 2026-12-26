@@ -18,6 +18,9 @@ organization), and `GUI` (Qt/PySide widgets).
 | API-004 | empty-string-return | error |
 | API-005 | assert-in-production | error |
 | API-006 | none-polymorphism | warning |
+| API-007 | bare-reraise | warning |
+| API-008 | silent-pass | warning |
+| API-009 | broad-suppress | warning |
 | DOC-001 | docstring-convention | warning |
 | DOC-002 | direct-raises-only | error |
 | STY-001 | nested-import | error |
@@ -27,7 +30,7 @@ organization), and `GUI` (Qt/PySide widgets).
 | GUI-001 | widget-tooltip | warning |
 | GUI-002 | qt-model-parent | error |
 
-`API-004` recommends `None` for a not-found result and requires a return annotation that includes `None`, including unions with other result types. `API-003` only compares direct calls to functions defined in the same parsed module; imported symbols are deliberately out of scope. `STY-002` applies only to ordinary pytest equality assertions. `DOC-002` follows Google-style `Raises:` documentation and permits it only where the function itself directly raises. `API-002` identifies the queried parameter(s) and, when it can identify a direct consumer, the function to which the queried value should be lofted. `GUI-001` applies to widget instances, not custom widget-class definitions or their constructors.
+`API-004` recommends `None` for a not-found result and requires a return annotation that includes `None`, including unions with other result types. `API-003` only compares direct calls to functions defined in the same parsed module; imported symbols are deliberately out of scope. `STY-002` applies only to ordinary pytest equality assertions. `DOC-002` follows Google-style `Raises:` documentation and permits it only where the function itself directly raises. `API-002` identifies the queried parameter(s) and, when it can identify a direct consumer, the function to which the queried value should be lofted. `GUI-001` applies to widget instances, not custom widget-class definitions or their constructors. `API-007` accepts any statement beside the re-raise, but not a comment. `API-008` requires a `# NOTE: reason` comment, whatever exception type is caught. `API-009` reports only `Exception` and `BaseException`.
 
 ## Configuration and strict mode
 

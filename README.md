@@ -34,6 +34,7 @@ comments on the finding's first line; text inside a string literal is ignored.
 For a nested import (STY-001), use `# NOTE: reason` immediately above the
 import or contiguous import group; blank lines do not split that group. Use
 this NOTE form for any intentional nested import, especially generated code.
+For a silent `pass` (API-008), put `# NOTE: reason` inside the except clause.
 
 Pass `--include-header` to prepend this suppression guidance to ordinary
 human-readable output. The header is not included by default and is never
@@ -55,6 +56,9 @@ Rule codes are grouped by check category. Each group's number restarts at 1.
 | API-004 | empty-string-return | error | An empty string return is easily confused with a real value. |
 | API-005 | assert-in-production | error | `python -O` strips asserts, silently disabling the check. |
 | API-006 | none-polymorphism | warning | Treating `None` as falsy avoids a second, redundant check. |
+| API-007 | bare-reraise | warning | A handler that only re-raises adds nothing; log or remove it. |
+| API-008 | silent-pass | warning | An unexplained `pass` hides errors; say why it is safe to ignore. |
+| API-009 | broad-suppress | warning | Suppressing `Exception` also hides typos and real bugs. |
 
 ### DOC — Documentation
 
@@ -101,6 +105,15 @@ Rule codes are grouped by check category. Each group's number restarts at 1.
 - **API-006** reports `x is None`/`x is not None` in `if`/`elif` conditions
   when `x` is a parameter or annotated local declared `X | None`,
   `None | X`, `Optional[X]`, or `Union[X, None]`.
+- **API-007** reports each `except` clause whose only statement is `raise`, or
+  `raise error` for `except ... as error`. Any other statement satisfies it;
+  comments do not. Raising a different exception or using `raise ... from ...`
+  is allowed.
+- **API-008** reports `except` clauses containing only `pass` or `...`. A
+  `# NOTE: reason` comment (any case) from the `except` line through the `pass`
+  line permits it.
+- **API-009** reports `contextlib.suppress(...)`, including `suppress` imported
+  from `contextlib`, when given `Exception` or `BaseException`.
 - **DOC-001** checks the function's own docstring (including raw strings) for
   `*parameter*` or `**parameter**` markup.
 - **DOC-002** reads the Google-style `Raises:` section of the function's own
