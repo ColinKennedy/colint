@@ -4,7 +4,10 @@
 # Build on another configuration, such as the one at the root of a monorepo.
 # extend = "../pyproject.toml"
 
-# Warnings remain successful unless this is true.
+# Enable all rules except explicit ignores and treat warnings as errors.
+strict = false
+
+# Escalate warnings without changing rule selection.
 warnings-as-errors = false
 
 # Currently supported: "mkdocs". In MkDocs docstrings, parameters are written

@@ -54,14 +54,16 @@ Settings are read from `.colint.toml` or from `[tool.colint]` in `pyproject.toml
 underscore-prefixed functions and methods, plus every member of an
 underscore-prefixed class. Set it to `false` to lint those definitions.
 
-`--strict` enables every registered rule, including ignored ones, and treats warnings as errors. It respects `per-file-ignores`, which record deliberate exceptions.
+The closest explicit `strict` value in the inheritance chain applies to the whole chain and defaults to `false`. With `strict = true`, each `select` starts from all rules. Explicit ignores and legacy rule disables still apply. Resolving strictness before rule selection lets a child set `strict = false` to recover its parent's narrower selection.
+
+The command-line flag `--strict` forces every registered rule on, including ignored ones. Both forms of strict mode escalate warnings and respect `per-file-ignores`.
 
 ## Exit statuses
 
 | Status | Meaning |
 | --- | --- |
 | 0 | No errors; warnings are permitted unless escalated. |
-| 1 | Warnings only, escalated through `warnings_as_errors` or `--strict`. |
+| 1 | Warnings only, escalated through `warnings-as-errors`, `strict = true`, or `--strict`. |
 | 2 | At least one native error-level finding, or an invalid configuration. |
 
 ## Suppressions

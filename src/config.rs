@@ -91,6 +91,7 @@ impl FileIgnore {
 #[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
 struct FileConfig {
     extend: Option<PathBuf>,
+    strict: Option<bool>,
     #[serde(alias = "warnings_as_errors")]
     warnings_as_errors: Option<bool>,
     #[serde(alias = "docstring_convention")]
@@ -233,12 +234,19 @@ fn inherit(path: PathBuf, file: FileConfig) -> Result<Config, String> {
         layers.push((parent, file));
     }
 
+    // Resolve strictness before applying selectors so a child can turn it
+    // off and recover the parent's original selection.
+    let strict = layers
+        .iter()
+        .find_map(|(_, file)| file.strict)
+        .unwrap_or(false);
     let mut config = Config::default();
     let mut enabled = RULES.iter().map(|rule| rule.code).collect();
     for (path, file) in layers.iter().rev() {
-        apply(&mut config, &mut enabled, folder_of(path), file)
+        apply(&mut config, &mut enabled, folder_of(path), file, strict)
             .map_err(|error| format!("invalid configuration {}: {error}", path.display()))?;
     }
+    config.warnings_as_errors |= strict;
     config.rules = RULES
         .iter()
         .map(|rule| (rule.code.to_string(), enabled.contains(rule.code)))
@@ -251,6 +259,7 @@ fn apply(
     enabled: &mut HashSet<&'static str>,
     folder: &Path,
     file: &FileConfig,
+    strict: bool,
 ) -> Result<(), String> {
     if let Some(value) = file.warnings_as_errors {
         config.warnings_as_errors = value;
@@ -267,7 +276,7 @@ fn apply(
             .map(|path| normalize(&folder.join(path)))
             .collect();
     }
-    select_rules(enabled, file)?;
+    select_rules(enabled, file, strict)?;
     if let Some(patterns) = &file.lint.per_file_ignores {
         config.per_file_ignores = file_ignores(folder, patterns)?;
     }
@@ -280,7 +289,11 @@ fn apply(
 /// Applies one file's rule choices. `select` starts over and everything else
 /// adjusts what was inherited. A rule beats its group and a group beats `ALL`;
 /// when both are equally specific, `ignore` wins.
-fn select_rules(enabled: &mut HashSet<&'static str>, file: &FileConfig) -> Result<(), String> {
+fn select_rules(
+    enabled: &mut HashSet<&'static str>,
+    file: &FileConfig,
+    strict: bool,
+) -> Result<(), String> {
     let legacy = |wanted: bool| {
         file.rules
             .iter()
@@ -304,7 +317,13 @@ fn select_rules(enabled: &mut HashSet<&'static str>, file: &FileConfig) -> Resul
         .collect::<Result<Vec<_>, _>>()?;
 
     if lint.select.is_some() {
-        enabled.clear();
+        // Strict mode starts each new selection with ALL, while explicit
+        // ignores and more specific exceptions still apply.
+        if strict {
+            enabled.extend(RULES.iter().map(|rule| rule.code));
+        } else {
+            enabled.clear();
+        }
     }
     for specificity in [Specificity::All, Specificity::Group, Specificity::Rule] {
         for (_, codes) in added.iter().filter(|(found, _)| *found == specificity) {
@@ -566,6 +585,75 @@ mod tests {
     }
 
     #[test]
+    fn strict_inherits_exceptions_and_can_be_disabled() {
+        let project = Project::new(&[
+            (
+                "pyproject.toml",
+                r#"
+                [tool.colint]
+                strict = true
+                [tool.colint.lint]
+                select = ["API"]
+                ignore = ["API-001", "GUI"]
+            "#,
+            ),
+            (
+                "inner/.colint.toml",
+                r#"
+                extend = "../pyproject.toml"
+                [lint]
+                extend-select = ["GUI-001"]
+                ignore = ["STY-004"]
+            "#,
+            ),
+            (
+                "other/.colint.toml",
+                "extend = \"../pyproject.toml\"\nstrict = false",
+            ),
+        ]);
+        assert!(project.config("inner/app.py").unwrap().warnings_as_errors);
+        assert_eq!(
+            project.disabled("inner/app.py"),
+            ["API-001", "GUI-002", "STY-004"]
+        );
+        let other = project.config("other/app.py").unwrap();
+        assert!(!other.warnings_as_errors);
+        assert!(!other.rules["STY-004"]);
+        assert!(other.rules["API-002"]);
+    }
+
+    #[test]
+    fn strict_escalates_warnings_except_for_disabled_rules() {
+        use crate::{run, Cli};
+        use clap::Parser;
+
+        let source = "def run(value):\n    if not value:\n        return\n    work()\n";
+        let project = Project::new(&[
+            (
+                ".colint.toml",
+                "strict = true\n[lint.per-file-ignores]\n'local.py' = ['API-001']",
+            ),
+            ("app.py", source),
+            ("local.py", source),
+            (
+                "inner/.colint.toml",
+                "strict = true\n[lint]\nignore = ['API-001']",
+            ),
+            ("inner/app.py", source),
+        ]);
+        let check = |file: &str, strict: bool| {
+            let mut cli = Cli::parse_from(["colint"]);
+            cli.paths = vec![project.0.join(file)];
+            cli.strict = strict;
+            run(&cli).unwrap()
+        };
+        assert_eq!(check("app.py", false), 1);
+        assert_eq!(check("local.py", false), 0);
+        assert_eq!(check("inner/app.py", false), 0);
+        assert_eq!(check("inner/app.py", true), 1);
+    }
+
+    #[test]
     fn extend_replaces_single_settings() {
         let project = Project::new(&[
             ("pyproject.toml", MONOREPO_ROOT),
@@ -749,6 +837,7 @@ mod tests {
     /// Every setting, with a value that differs from its default.
     const EVERY_SETTING: &str = r#"
         extend = "../base.toml"
+        strict = true
         warnings-as-errors = true
         docstring-convention = "google"
         api002-skip-private-definitions = false
@@ -775,6 +864,7 @@ mod tests {
         // from compiling until the setting is checked in both files.
         let FileConfig {
             extend,
+            strict,
             warnings_as_errors,
             docstring_convention,
             api002_skip_private_definitions,
@@ -791,6 +881,7 @@ mod tests {
         } = lint;
         for (setting, is_set) in [
             ("extend", extend.is_some()),
+            ("strict", strict.is_some()),
             ("warnings-as-errors", warnings_as_errors.is_some()),
             ("docstring-convention", docstring_convention.is_some()),
             (
@@ -826,6 +917,7 @@ mod tests {
         for settings in [
             "unknown = true",
             "extend = true",
+            "strict = \"yes\"",
             "warnings-as-errors = \"yes\"",
             "warnings-as-errors = ",
             "[unknown]\nkey = true",

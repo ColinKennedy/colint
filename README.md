@@ -112,7 +112,9 @@ ignore = ["GUI", "STY-004"]
 ```
 
 In `.colint.toml`, leave out the `tool.colint` part: `[tool.colint.lint]` becomes
-`[lint]`. If a folder has both files, `.colint.toml` is used.
+`[lint]`. If a folder has both files, colint uses only `.colint.toml`.
+To keep the project settings and override individual values, put
+`extend = "pyproject.toml"` at the top of `.colint.toml`.
 
 ### Choosing rules
 
@@ -170,8 +172,24 @@ warnings still count as errors.
 
 ### Strict mode, errors, and older settings
 
-`--strict` enables every rule, even ignored ones, and treats warnings as errors.
-It still respects `per-file-ignores`. `--config` uses one file for every path.
+Set `strict = true` to start with all rules and treat warnings as errors.
+Use `ignore` for exceptions. For example, this checks every rule except three:
+
+```toml
+[tool.colint]
+strict = true
+
+[tool.colint.lint]
+ignore = ["API-001", "GUI-002", "STY-004"]
+```
+
+In strict mode, `select` starts from all rules even when it lists a subset.
+Set `strict = false` to turn off inherited strict mode. To escalate warnings
+while keeping a narrower selection, use `warnings-as-errors = true`.
+
+The command-line flag `--strict` forces every rule on, including ignored rules,
+and treats warnings as errors. Both modes respect `per-file-ignores`.
+`--config` uses one file for every path.
 
 Exit status is `0` for clean runs and ordinary warnings, `1` for warnings
 escalated to errors, and `2` whenever an error-level finding exists or the
