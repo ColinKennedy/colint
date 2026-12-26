@@ -1081,6 +1081,429 @@ fn api006_permutations() {
     ]);
 }
 
+// API-007 bare-reraise -------------------------------------------------------
+
+#[test]
+fn api007_permutations() {
+    run(&[
+        case(
+            "API-007",
+            "app.py",
+            1,
+            &[
+                r#"
+            try:
+                foo.bar()
+            except TypeError:
+                something.real()
+            except ValueError:
+                raise
+            "#,
+                r#"
+            try:
+                work()
+            except:
+                raise
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError: raise
+            "#,
+                r#"
+            try:
+                work()
+            except (
+                TypeError,
+                ValueError,
+            ):
+                raise
+            "#,
+                r#"
+            try:
+                work()
+            except (TypeError, ValueError) as error:
+                raise
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError as error:
+                raise error
+            "#,
+                r#"
+            try:
+                work()
+            except   ValueError   as   error  :
+                raise   ( error )
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError as error:
+                raise \
+                    error
+            "#,
+                r#"
+            try:
+                work()
+            except* ValueError:
+                raise
+            "#,
+                r#"
+            try:
+                work()
+            except* ValueError as error:
+                raise error
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError:
+                # A comment is not enough.
+                raise  # Nor is this.
+            "#,
+                r#"
+            class Runner:
+                def run(self):
+                    try:
+                        work()
+                    except ValueError:
+                        raise
+                    finally:
+                        close()
+            "#,
+            ],
+        ),
+        case(
+            "API-007",
+            "app.py",
+            0,
+            &[
+                r#"
+            try:
+                work()
+            except ValueError:
+                logger.exception("Failed")
+                raise
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError:
+                count += 1
+                raise
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError:
+                if fatal:
+                    raise
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError:
+                raise RuntimeError("Failed")
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError as error:
+                raise RuntimeError("Failed") from error
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError as error:
+                raise error from None
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError as error:
+                raise other
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError:
+                pass
+            "#,
+            ],
+        ),
+    ]);
+}
+
+// API-008 silent-pass --------------------------------------------------------
+
+#[test]
+fn api008_permutations() {
+    run(&[
+        case(
+            "API-008",
+            "app.py",
+            1,
+            &[
+                r#"
+            try:
+                work()
+            except ValueError:
+                pass
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError: pass
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError:
+                ...
+            "#,
+                r#"
+            try:
+                work()
+            except* ValueError:
+                pass
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError:
+                # Not important.
+                pass
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError:
+                # NOTE:
+                pass
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError:
+                pass
+
+            # NOTE: Unrelated.
+            run()
+            "#,
+                r#"
+            try:
+                work()
+            except:
+                # NOTE: Optional.
+                pass
+            "#,
+                r#"
+            try:
+                work()
+            except Exception:
+                # NOTE: Optional.
+                pass
+            "#,
+                r#"
+            try:
+                work()
+            except BaseException as error:
+                # NOTE: Optional.
+                pass
+            "#,
+                r#"
+            try:
+                work()
+            except ( Exception ):
+                # NOTE: Optional.
+                pass
+            "#,
+                r#"
+            try:
+                work()
+            except (
+                ValueError,
+                Exception,
+            ):
+                # NOTE: Optional.
+                pass
+            "#,
+                r#"
+            try:
+                work()
+            except builtins . Exception:
+                # NOTE: Optional.
+                pass
+            "#,
+            ],
+        ),
+        case(
+            "API-008",
+            "app.py",
+            0,
+            &[
+                r#"
+            try:
+                work()
+            except ValueError:
+                # NOTE: Optional.
+                pass
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError:
+                #note : Optional.
+                pass
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError:
+                # NOTE: Optional, because
+                # nothing reads it.
+                pass
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError:
+                pass  # NOTE: Optional.
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError:  # NOTE: Optional.
+                pass
+            "#,
+                r#"
+            try:
+                work()
+            except (
+                TypeError,
+                ValueError,
+            ) as error:
+                # NOTE: Optional.
+                pass
+            "#,
+                r#"
+            try:
+                work()
+            except library.Exception:
+                # NOTE: Optional.
+                pass
+            "#,
+                r#"
+            try:
+                work()
+            except Exception:
+                log()
+            "#,
+                r#"
+            try:
+                work()
+            except ValueError:
+                raise
+            "#,
+            ],
+        ),
+    ]);
+}
+
+// API-009 broad-suppress -----------------------------------------------------
+
+#[test]
+fn api009_permutations() {
+    run(&[
+        case(
+            "API-009",
+            "app.py",
+            1,
+            &[
+                r#"
+            with contextlib.suppress(Exception):
+                work()
+            "#,
+                r#"
+            with contextlib.suppress(BaseException):
+                work()
+            "#,
+                r#"
+            with contextlib . suppress( ValueError,  Exception ):
+                work()
+            "#,
+                r#"
+            with contextlib.suppress(
+                ValueError,
+                builtins.Exception,  # Everything.
+            ):
+                work()
+            "#,
+                r#"
+            with contextlib.suppress( \
+                    Exception):
+                work()
+            "#,
+                r#"
+            from contextlib import suppress
+
+            with suppress(Exception):
+                work()
+            "#,
+                r#"
+            from contextlib import (
+                closing,
+                suppress as ignore,
+            )
+
+            with ignore(Exception):
+                work()
+            "#,
+                r#"
+            async def run():
+                with contextlib.suppress(Exception):
+                    await work()
+            "#,
+            ],
+        ),
+        case(
+            "API-009",
+            "app.py",
+            0,
+            &[
+                r#"
+            with contextlib.suppress(FileNotFoundError):
+                work()
+            "#,
+                r#"
+            with contextlib.suppress(TypeError, ValueError):
+                work()
+            "#,
+                r#"
+            with contextlib.suppress():
+                work()
+            "#,
+                r#"
+            with contextlib.suppress(library.Exception):
+                work()
+            "#,
+                r#"
+            from other import suppress
+
+            with suppress(Exception):
+                work()
+            "#,
+                r#"
+            with warnings.suppress(Exception):
+                work()
+            "#,
+            ],
+        ),
+    ]);
+}
+
 // DOC-001 docstring-convention ----------------------------------------------
 
 #[test]
