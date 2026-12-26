@@ -1233,6 +1233,93 @@ fn api007_permutations() {
             "#,
             ],
         ),
+        case(
+            "API-007",
+            "app.py",
+            2,
+            &[r#"
+            try:
+                work()
+            except TypeError:
+                raise
+            except ValueError as error:
+                # Nothing below handles it differently.
+                raise error
+            "#],
+        ),
+        case(
+            "API-007",
+            "app.py",
+            1,
+            &[
+                r#"
+            try:
+                work()
+            except KeyboardInterrupt:
+                raise
+            except TypeError:
+                log()
+            except ValueError:
+                raise
+            else:
+                finish()
+            "#,
+                r#"
+            try:
+                try:
+                    work()
+                except ValueError:
+                    raise
+            except Exception:
+                log()
+            "#,
+            ],
+        ),
+        case(
+            "API-007",
+            "app.py",
+            0,
+            &[
+                r#"
+            try:
+                work()
+            except KeyboardInterrupt:
+                raise
+            except BaseException:
+                log()
+            "#,
+                r#"
+            try:
+                work()
+            except KeyboardInterrupt:
+                raise
+            # Everything else is logged.
+            except:
+                log()
+            finally:
+                close()
+            "#,
+                r#"
+            try:
+                work()
+            except KeyError:
+                raise
+            except IndexError as error:
+                raise error
+            except LookupError:
+                # NOTE: Optional.
+                pass
+            "#,
+                r#"
+            try:
+                work()
+            except* TypeError:
+                raise
+            except* Exception:
+                log()
+            "#,
+            ],
+        ),
     ]);
 }
 

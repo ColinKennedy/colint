@@ -670,23 +670,15 @@ impl<'a> Linter<'a> {
 
     // API-007 -------------------------------------------------------------
 
-    /// Reports a handler whose only statement re-raises the caught exception,
-    /// as `raise` or as `raise error` for `except ... as error`. Raising a
-    /// different exception, or adding a `from` cause, changes the error.
+    /// Reports a handler that only re-raises the caught exception. When a later
+    /// clause of the same `try` does anything else, the re-raise may be keeping
+    /// the exception away from it, so it is not redundant.
     fn check_bare_reraise(&mut self, clause: Node) {
-        let statements = handler_statements(clause);
-        let [statement] = statements.as_slice() else {
-            return;
-        };
-        if statement.kind() != "raise_statement" {
-            return;
-        }
-        let reraises = match code_children(*statement).as_slice() {
-            [] => true,
-            [value] => except_alias(clause, self.src) == Some(self.text(unparen(*value))),
-            _ => false,
-        };
-        if reraises {
+        if only_reraises(clause, self.src)
+            && later_handlers(clause)
+                .into_iter()
+                .all(|later| only_reraises(later, self.src))
+        {
             self.report(
                 clause,
                 "API-007",
@@ -1804,6 +1796,37 @@ fn handler_statements(clause: Node) -> Vec<Node> {
         .find(|child| child.kind() == "block")
         .map(code_children)
         .unwrap_or_default()
+}
+
+/// The `except` clauses that follow `clause` in the same `try` statement.
+fn later_handlers(clause: Node) -> Vec<Node> {
+    let mut handlers = Vec::new();
+    let mut sibling = clause.next_named_sibling();
+    while let Some(node) = sibling {
+        if matches!(node.kind(), "except_clause" | "except_group_clause") {
+            handlers.push(node);
+        }
+        sibling = node.next_named_sibling();
+    }
+    handlers
+}
+
+/// Whether a handler's only statement is `raise`, or `raise error` for
+/// `except ... as error`. Raising a different exception, or adding a `from`
+/// cause, changes the error.
+fn only_reraises(clause: Node, src: &str) -> bool {
+    let statements = handler_statements(clause);
+    let [statement] = statements.as_slice() else {
+        return false;
+    };
+    if statement.kind() != "raise_statement" {
+        return false;
+    }
+    match code_children(*statement).as_slice() {
+        [] => true,
+        [value] => except_alias(clause, src) == Some(text(unparen(*value), src)),
+        _ => false,
+    }
 }
 
 /// The `error` in `except ValueError as error:`.
