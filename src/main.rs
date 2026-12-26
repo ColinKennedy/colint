@@ -1910,13 +1910,13 @@ fn suppress_names(root: Node, src: &str) -> HashSet<String> {
 
 // STY-001 helpers -----------------------------------------------------------
 
-/// An import is justified by a `# NOTE` comment block directly above it, or
+/// An import is justified by a `# NOTE: reason` comment directly above it, or
 /// above an earlier import in the same contiguous group. Blank lines and
 /// other comments do not split a group; any other statement does.
 fn nested_import_has_note(import: Node, src: &str) -> bool {
     let mut current = import;
     loop {
-        if preceding_comments_have_note(current, src) {
+        if preceding_comments(current, src).any(is_reasoned_note) {
             return true;
         }
         let mut previous = current.prev_named_sibling();
@@ -1930,11 +1930,6 @@ fn nested_import_has_note(import: Node, src: &str) -> bool {
             _ => return false,
         }
     }
-}
-
-fn preceding_comments_have_note(node: Node, src: &str) -> bool {
-    let note = static_regex!(r"(?i)^#+\s*note\b");
-    preceding_comments(node, src).any(|line| note.is_match(line))
 }
 
 /// The comment lines directly above a statement, nearest first. Blank lines
