@@ -111,7 +111,7 @@ Rule codes are grouped by check category. Each group's number restarts at 1.
   is allowed.
 - **API-008** reports `except` clauses containing only `pass` or `...`. A
   `# NOTE: reason` comment (any case) from the `except` line through the `pass`
-  line permits it, but never for `except:`, `Exception`, or `BaseException`.
+  line permits it.
 - **API-009** reports `contextlib.suppress(...)`, including `suppress` imported
   from `contextlib`, when given `Exception` or `BaseException`.
 - **DOC-001** checks the function's own docstring (including raw strings) for

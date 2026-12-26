@@ -1296,6 +1296,25 @@ fn api008_permutations() {
             try:
                 work()
             except:
+                pass
+            "#,
+                r#"
+            try:
+                work()
+            except Exception:
+                pass
+            "#,
+            ],
+        ),
+        case(
+            "API-008",
+            "app.py",
+            0,
+            &[
+                r#"
+            try:
+                work()
+            except:
                 # NOTE: Optional.
                 pass
             "#,
@@ -1337,13 +1356,6 @@ fn api008_permutations() {
                 # NOTE: Optional.
                 pass
             "#,
-            ],
-        ),
-        case(
-            "API-008",
-            "app.py",
-            0,
-            &[
                 r#"
             try:
                 work()

@@ -30,7 +30,7 @@ const RULES: &[Rule] = &[
     Rule::new("API-005", "assert-in-production", Severity::Error, "Raise an explicit exception instead of assert in non-test code."),
     Rule::new("API-006", "none-polymorphism", Severity::Warning, "Prefer a polymorphic truthiness check (`if value:`) for a Foo | None value."),
     Rule::new("API-007", "bare-reraise", Severity::Warning, "Do something before re-raising, such as logging the exception, or remove the except clause."),
-    Rule::new("API-008", "silent-pass", Severity::Warning, "Catch a specific exception and explain why it is ignored with `# NOTE: reason`, or use `contextlib.suppress(...)`."),
+    Rule::new("API-008", "silent-pass", Severity::Warning, "Explain why the exception is ignored with `# NOTE: reason`, or use `contextlib.suppress(...)`."),
     Rule::new("API-009", "broad-suppress", Severity::Warning, "Pass only the specific exceptions that are safe to ignore to `contextlib.suppress(...)`."),
     // DOC — documentation
     Rule::new("DOC-001", "docstring-convention", Severity::Warning, "Use the configured docstring markup for parameters mentioned in the summary."),
@@ -208,7 +208,7 @@ names with `# colint: ignore[STY-001,API-005]` or\n\
 `# colint: ignore[nested-import]`. For STY-001 nested imports, use\n\
 `# NOTE: reason` immediately above one import or an import group; blank lines\n\
 do not end that group. For API-008 silent passes, use `# NOTE: reason` inside\n\
-the except clause; the clause must also catch a specific exception.\n\n";
+the except clause.\n\n";
 
 fn format_human_output(findings: &[Finding], include_header: bool) -> String {
     let mut output = String::new();
@@ -698,20 +698,19 @@ impl<'a> Linter<'a> {
     // API-008 -------------------------------------------------------------
 
     /// Reports a handler that only contains `pass` or `...`. A NOTE comment
-    /// justifies it, but only when the clause catches specific exceptions.
+    /// justifies it.
     fn check_silent_pass(&mut self, clause: Node) {
         let statements = handler_statements(clause);
         if statements.is_empty() || !statements.iter().all(|s| is_no_op(*s)) {
             return;
         }
-        let message = if catches_everything(clause, self.src) {
-            "broad except clause silently discards every error"
-        } else if !handler_has_note(clause, &statements, self.src) {
-            "except clause silently discards the exception without a NOTE comment"
-        } else {
-            return;
-        };
-        self.report(clause, "API-008", message);
+        if !handler_has_note(clause, &statements, self.src) {
+            self.report(
+                clause,
+                "API-008",
+                "except clause silently discards the exception without a NOTE comment",
+            );
+        }
     }
 
     // API-009 -------------------------------------------------------------
@@ -1824,31 +1823,6 @@ fn is_no_op(statement: Node) -> bool {
             matches!(code_children(statement).as_slice(), [value] if value.kind() == "ellipsis")
         }
         _ => false,
-    }
-}
-
-/// Whether a clause is a bare `except:` or catches `Exception` or
-/// `BaseException`, alone or within a tuple.
-fn catches_everything(clause: Node, src: &str) -> bool {
-    let Some(mut caught) = code_children(clause)
-        .into_iter()
-        .find(|child| child.kind() != "block")
-    else {
-        return true;
-    };
-    if caught.kind() == "as_pattern" {
-        match code_children(caught).first() {
-            Some(types) => caught = *types,
-            None => return false,
-        }
-    }
-    let caught = unparen(caught);
-    if caught.kind() == "tuple" {
-        code_children(caught)
-            .into_iter()
-            .any(|child| is_broad_exception(child, src))
-    } else {
-        is_broad_exception(caught, src)
     }
 }
 
