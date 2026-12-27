@@ -26,7 +26,7 @@ macro_rules! static_regex {
 
 const RULES: &[Rule] = &[
     // API — function design and correctness
-    Rule::new("API-001", "predicate-in-function", Severity::Warning, "Move the predicate to the caller so this function always performs work."),
+    Rule::new("API-001", "predicate-in-function", Severity::Warning, "Move each check to where its value comes from, so that this function always does its work."),
     Rule::new("API-002", "loft-from-caller", Severity::Warning, "Take the value as a parameter when the rest of the object is not needed."),
     Rule::new("API-003", "redundant-type-hint", Severity::Error, "Remove the redundant local annotation; the locally defined callee already provides its return type."),
     Rule::new("API-004", "empty-string-return", Severity::Error, "Return None for a not-found result and include None in the return annotation."),
@@ -386,37 +386,27 @@ impl<'a> Linter<'a> {
 
     // API-001 -------------------------------------------------------------
 
-    /// Reports a function whose first statement (after any docstring) is an
-    /// `if` with no `elif`/`else` whose only body statement is a `return`.
+    /// Reports a function that starts with checks that decide whether it does
+    /// anything. All of them are in one finding, at the first check.
     fn check_predicate_guard(&mut self, function: Node) {
         if self.cfg.api001_skip_private_definitions && is_private_definition(function, self.src) {
             return;
         }
-        let Some(body) = function.child_by_field_name("body") else {
+        let (Some(name), Some(body)) = (
+            function.child_by_field_name("name"),
+            function.child_by_field_name("body"),
+        ) else {
             return;
         };
-        let statements = code_children(body);
         let skip = usize::from(docstring(function).is_some());
-        let Some(&statement) = statements.get(skip) else {
+        let statements = code_children(body).split_off(skip);
+        let Some(&first) = statements.first() else {
             return;
         };
-        if statement.kind() != "if_statement"
-            || statement.child_by_field_name("alternative").is_some()
-        {
-            return;
-        }
-        let Some(consequence) = statement.child_by_field_name("consequence") else {
-            return;
-        };
-        let guarded = code_children(consequence);
-        if let [only] = guarded.as_slice() {
-            if only.kind() == "return_statement" {
-                self.report(
-                    statement,
-                    "API-001",
-                    "function immediately returns based on a predicate",
-                );
-            }
+        let checks = preconditions(statements);
+        if !checks.is_empty() {
+            let message = preconditions_message(text(name, self.src), &checks, self.src);
+            self.report(first, "API-001", &message);
         }
     }
 
@@ -466,7 +456,7 @@ impl<'a> Linter<'a> {
         }
         let quote_all = |text: fn(&Loftable) -> String| {
             let items = candidates.iter().map(text).collect::<Vec<_>>();
-            join_human(&items)
+            join_human(&items, "and")
         };
         let names = quote_all(|candidate| format!("`{}`", candidate.name));
         let values = quote_all(|candidate| format!("`{}`", candidate.value));
@@ -766,7 +756,7 @@ impl<'a> Linter<'a> {
         if !indirect.is_empty() {
             let message = format!(
                 "docstring documents {} in Raises but this function does not raise {} directly",
-                join_human(&indirect),
+                join_human(&indirect, "and"),
                 if indirect.len() == 1 { "it" } else { "them" },
             );
             self.report(function, "DOC-002", &message);
@@ -1064,6 +1054,171 @@ fn unparen(mut node: Node) -> Node {
         }
     }
     node
+}
+
+/// A check at the start of a function that the caller could make instead.
+struct Precondition<'t> {
+    condition: Node<'t>,
+    /// Whether the function needs the condition, or does nothing because of it.
+    needed: bool,
+}
+
+/// Every check that decides whether a function with these statements does anything.
+///
+/// Moving one check to the caller may expose another. After `if a: return`, an
+/// `elif b: return` becomes the first `if`. This continues until the function
+/// starts by doing or deciding something, so a check that depends on earlier work
+/// is never included.
+fn preconditions(mut statements: Vec<Node>) -> Vec<Precondition> {
+    let mut found = Vec::new();
+    while !statements.is_empty() {
+        let rest = statements.split_off(1);
+        let Some((branches, otherwise)) = branches_of(statements[0]) else {
+            break;
+        };
+        let guards = branches
+            .iter()
+            .take_while(|(_, body)| only_returns_nothing(body))
+            .count();
+        found.extend(
+            branches[..guards]
+                .iter()
+                .map(|(condition, _)| Precondition {
+                    condition: *condition,
+                    needed: false,
+                }),
+        );
+        statements = match &branches[guards..] {
+            [] => [otherwise.unwrap_or_default(), rest].concat(),
+            [(condition, body)] if otherwise.is_none() && rest.is_empty() && !validates(body) => {
+                found.push(Precondition {
+                    condition: *condition,
+                    needed: true,
+                });
+                body.clone()
+            }
+            _ => break,
+        };
+    }
+    found
+}
+
+/// The condition and statements of each `if` and `elif`, and those of the `else`.
+#[allow(clippy::type_complexity)]
+fn branches_of<'t>(
+    statement: Node<'t>,
+) -> Option<(Vec<(Node<'t>, Vec<Node<'t>>)>, Option<Vec<Node<'t>>>)> {
+    if statement.kind() != "if_statement" {
+        return None;
+    }
+    let branch = |node: Node<'t>| {
+        let body = node.child_by_field_name("consequence")?;
+        Some((node.child_by_field_name("condition")?, code_children(body)))
+    };
+    let mut branches = vec![branch(statement)?];
+    let mut otherwise = None;
+    let mut cursor = statement.walk();
+    for alternative in statement.children_by_field_name("alternative", &mut cursor) {
+        match alternative.child_by_field_name("body") {
+            Some(body) => otherwise = Some(code_children(body)),
+            None => branches.push(branch(alternative)?),
+        }
+    }
+    Some((branches, otherwise))
+}
+
+/// Whether the only statement is `return` or `return None`.
+fn only_returns_nothing(statements: &[Node]) -> bool {
+    let [only] = statements else {
+        return false;
+    };
+    only.kind() == "return_statement"
+        && code_children(*only)
+            .first()
+            .map_or(true, |value| unparen(*value).kind() == "none")
+}
+
+/// Whether statements only lead up to a `raise`. Checking is the work of a function
+/// that does nothing else.
+fn validates(statements: &[Node]) -> bool {
+    match statements {
+        [only] if only.kind() == "if_statement" => matches!(
+            branches_of(*only),
+            Some((branches, None)) if branches.len() == 1 && validates(&branches[0].1)
+        ),
+        _ => statements
+            .last()
+            .is_some_and(|last| last.kind() == "raise_statement"),
+    }
+}
+
+/// Explains which checks the caller can make for the function `name`.
+fn preconditions_message(name: &str, checks: &[Precondition], src: &str) -> String {
+    let checks_text = checks
+        .iter()
+        .map(|check| {
+            let word = if check.needed { "unless" } else { "when" };
+            let line = check.condition.start_position().row + 1;
+            match one_line(unparen(check.condition), src) {
+                Some(condition) if checks.len() == 1 => format!("{word} `{condition}`"),
+                Some(condition) => format!("{word} `{condition}` (line {line})"),
+                None => format!("{word} the condition on line {line} is met"),
+            }
+        })
+        .collect::<Vec<_>>();
+    let advice = if checks.len() == 1 {
+        "let the caller check that first"
+    } else {
+        "let the caller make these checks first, in this order"
+    };
+    format!(
+        "`{name}` does nothing {}; {advice}",
+        join_human(&checks_text, "or")
+    )
+}
+
+/// Writes an expression on one line, without comments or unusual spacing. Gives up
+/// on text that would make a message hard to read.
+fn one_line(expression: Node, src: &str) -> Option<String> {
+    const LONGEST: usize = 60;
+    let mut tokens = Vec::new();
+    collect_tokens(expression, &mut tokens);
+    let mut out = String::new();
+    let mut end = expression.start_byte();
+    for token in tokens {
+        let mut words = text(token, src).to_string();
+        if token.kind() != "string" {
+            // `is not` is one token, whatever is between its words.
+            words = words
+                .split_whitespace()
+                .filter(|word| *word != "\\")
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+        let spaced = end < token.start_byte()
+            && !out.ends_with(['(', '[', '{', '.'])
+            && !words.starts_with([')', ']', '}', '.', ',', ':']);
+        if spaced {
+            out.push(' ');
+        }
+        out.push_str(&words);
+        end = token.end_byte();
+    }
+    (!out.contains('\n') && out.chars().count() <= LONGEST).then_some(out)
+}
+
+fn collect_tokens<'t>(node: Node<'t>, tokens: &mut Vec<Node<'t>>) {
+    if is_extra(node) {
+        return;
+    }
+    if node.child_count() == 0 || node.kind() == "string" {
+        tokens.push(node);
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_tokens(child, tokens);
+    }
 }
 
 /// The operator tokens of a two-operand comparison (`==`, `is not`, ...),
@@ -1710,13 +1865,13 @@ fn consumer_of(body: Node, local: &str, src: &str) -> Option<String> {
     consumer
 }
 
-fn join_human(items: &[String]) -> String {
+fn join_human(items: &[String], conjunction: &str) -> String {
     match items {
         [] => String::new(),
         [item] => item.clone(),
-        [first, second] => format!("{first} and {second}"),
+        [first, second] => format!("{first} {conjunction} {second}"),
         _ => format!(
-            "{}, and {}",
+            "{}, {conjunction} {}",
             items[..items.len() - 1].join(", "),
             items.last().unwrap()
         ),

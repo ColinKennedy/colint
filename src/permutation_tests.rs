@@ -139,6 +139,26 @@ fn messages_of(findings: &[Finding]) -> Vec<String> {
     messages
 }
 
+/// The messages, with the code on a line in place of each line number. Adding lines
+/// changes the numbers, but not the code that they must point at.
+fn messages_quoting_lines(findings: &[Finding], source: &str) -> Vec<String> {
+    let lines = source.lines().collect::<Vec<_>>();
+    let quote = |message: String| {
+        let mut parts = message.split("line ");
+        let mut out = parts.next().unwrap_or_default().to_string();
+        for part in parts {
+            let digits = part.chars().take_while(char::is_ascii_digit).count();
+            let (number, rest) = part.split_at(digits);
+            let code = number
+                .parse()
+                .map_or("", |row: usize| lines[row - 1].trim());
+            out.push_str(&format!("line <{code}>{rest}"));
+        }
+        out
+    };
+    messages_of(findings).into_iter().map(quote).collect()
+}
+
 /// Whether line `row` (0-based) of `source` ends in a real comment containing
 /// `marker`, rather than the marker landing inside a string literal.
 fn has_comment_on_row(source: &str, row: usize, marker: &str) -> bool {
@@ -213,7 +233,10 @@ fn check_variant(case: Case, fixture: &Fixture, failures: &mut Vec<String>) {
             continue;
         };
         let got = analyze_code(case, &transformed, &config, false);
-        if got.len() != case.expected || messages_of(&got) != messages_of(&baseline) {
+        if got.len() != case.expected
+            || messages_quoting_lines(&got, &transformed)
+                != messages_quoting_lines(&baseline, source)
+        {
             fail(failures, &format!("transform {layout}"), &transformed, &got);
         }
     }
@@ -353,6 +376,102 @@ const BAD_TWICE: (&str, usize) = ("bad/two_findings", 2);
 #[test]
 fn api001_permutations() {
     run("API-001", "app.py", &[BAD, GOOD]);
+}
+
+#[test]
+fn api001_messages_name_every_check() {
+    let one = "let the caller check that first";
+    let several = "let the caller make these checks first, in this order";
+    for (name, checks, advice) in [
+        ("guard_clause", "when `not value`", one),
+        ("return_none", "when `value is None`", one),
+        ("only_if", "unless `value.returned`", one),
+        ("only_if_with_result", "unless `value`", one),
+        // These stop at the first branch that does or decides something.
+        ("guard_then_work_then_elif_guard", "when `other`", one),
+        ("guard_then_result", "when `value is None`", one),
+        ("guard_then_validator", "when `value is None`", one),
+        // Moving one check exposes the next.
+        (
+            "guard_then_guard",
+            "when `not value` (line 2) or when `not other` (line 5)",
+            several,
+        ),
+        (
+            "guard_then_elif_guard",
+            "when `other` (line 2) or when `not value` (line 4)",
+            several,
+        ),
+        (
+            "guard_then_elif_guard_and_else",
+            "when `other` (line 2) or when `not value` (line 4)",
+            several,
+        ),
+        (
+            "guard_then_guard_in_else",
+            "when `other` (line 2) or when `not value` (line 5)",
+            several,
+        ),
+        (
+            "guard_then_only_if",
+            "when `not value` (line 2) or unless `other` (line 4)",
+            several,
+        ),
+        (
+            "with_elif",
+            "when `not value` (line 2) or unless `value > 1` (line 4)",
+            several,
+        ),
+        (
+            "nested_only_ifs",
+            "unless `value` (line 2) or unless `other` (line 3)",
+            several,
+        ),
+        (
+            "only_if_then_guard",
+            "unless `value` (line 2) or when `not other` (line 3)",
+            several,
+        ),
+        (
+            "every_kind_of_check",
+            "when `not user` (line 3), when `not items` (line 5), when `other` (line 8), \
+             unless `user.active` (line 11), or unless `user.name` (line 12)",
+            several,
+        ),
+        // Conditions stay short and on one line.
+        ("loose_whitespace", "when `not value`", one),
+        ("continued_condition", "when `not value and other`", one),
+        ("multiline_condition", "when `not value and other`", one),
+        (
+            "commented_condition",
+            "when `not value and check(other, \"a  b\",)`",
+            one,
+        ),
+        ("long_condition", "when the condition on line 2 is met", one),
+        (
+            "long_condition_then_guard",
+            "when the condition on line 2 is met or when `not value` (line 4)",
+            several,
+        ),
+        (
+            "multiline_string_condition",
+            "when the condition on line 2 is met",
+            one,
+        ),
+    ] {
+        let case = Case {
+            code: "API-001",
+            path: "app.py",
+            expected: 1,
+        };
+        let source = fixture(&format!("API-001/bad/{name}"));
+        let findings = analyze_code(case, &source, &Config::default(), false);
+        assert_eq!(
+            vec![format!("`run` does nothing {checks}; {advice}")],
+            messages_of(&findings),
+            "{name}"
+        );
+    }
 }
 
 #[test]
