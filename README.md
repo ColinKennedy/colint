@@ -96,8 +96,10 @@ follows ruff's.
 [tool.colint]
 warnings-as-errors = false
 docstring-convention = "mkdocs"
-# API-002 skips private definitions by default. Private means an underscore-
-# prefixed function or method, or any member of an underscore-prefixed class.
+# API-001 and API-002 skip private definitions by default. Private means an
+# underscore-prefixed function or method, or any member of an underscore-
+# prefixed class.
+api001-skip-private-definitions = true
 api002-skip-private-definitions = true
 # Additional Python package roots used to resolve imported Qt model/proxy bases.
 # Relative paths are resolved from this configuration file.
@@ -209,8 +211,9 @@ one spelling of each setting per file. The older `[rules]` table
 (`GUI-001 = false`) still works.
 
 `docstring-convention = "mkdocs"` enables the MkDocs parameter-markup check.
-`api002-skip-private-definitions = false` makes API-002 lint private functions,
-methods, and class members too.
+`api001-skip-private-definitions = false` makes API-001 lint private functions,
+methods, and class members too. `api002-skip-private-definitions` does the same
+for API-002.
 `import-paths` supplements `PYTHONPATH` when `GUI-002` resolves imported
 project classes. These roots are used for inheritance discovery only; colint
 does not emit findings for files that were loaded solely from an import path.

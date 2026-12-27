@@ -24,6 +24,8 @@ pub(crate) struct Config {
     pub(crate) rules: HashMap<String, bool>,
     /// The markup used when referring to parameters in docstrings.
     pub(crate) docstring_convention: String,
+    /// Whether API-001 skips underscore-prefixed functions, methods, and classes.
+    pub(crate) api001_skip_private_definitions: bool,
     /// Whether API-002 skips underscore-prefixed functions, methods, and classes.
     pub(crate) api002_skip_private_definitions: bool,
     /// Extra package roots used when resolving imported base classes.
@@ -37,6 +39,7 @@ impl Default for Config {
             warnings_as_errors: false,
             rules: HashMap::new(),
             docstring_convention: "mkdocs".into(),
+            api001_skip_private_definitions: true,
             api002_skip_private_definitions: true,
             import_paths: Vec::new(),
             per_file_ignores: Vec::new(),
@@ -98,6 +101,8 @@ struct FileConfig {
     warnings_as_errors: Option<bool>,
     #[serde(alias = "docstring_convention")]
     docstring_convention: Option<String>,
+    #[serde(alias = "api001_skip_private_definitions")]
+    api001_skip_private_definitions: Option<bool>,
     #[serde(alias = "api002_skip_private_definitions")]
     api002_skip_private_definitions: Option<bool>,
     #[serde(alias = "import_paths")]
@@ -271,6 +276,9 @@ fn apply(
     }
     if let Some(value) = &file.docstring_convention {
         config.docstring_convention.clone_from(value);
+    }
+    if let Some(value) = file.api001_skip_private_definitions {
+        config.api001_skip_private_definitions = value;
     }
     if let Some(value) = file.api002_skip_private_definitions {
         config.api002_skip_private_definitions = value;
@@ -869,6 +877,7 @@ mod tests {
         strict = true
         warnings-as-errors = true
         docstring-convention = "google"
+        api001-skip-private-definitions = false
         api002-skip-private-definitions = false
         import-paths = ["shared"]
 
@@ -896,6 +905,7 @@ mod tests {
             strict,
             warnings_as_errors,
             docstring_convention,
+            api001_skip_private_definitions,
             api002_skip_private_definitions,
             import_paths,
             rules,
@@ -913,6 +923,10 @@ mod tests {
             ("strict", strict.is_some()),
             ("warnings-as-errors", warnings_as_errors.is_some()),
             ("docstring-convention", docstring_convention.is_some()),
+            (
+                "api001-skip-private-definitions",
+                api001_skip_private_definitions.is_some(),
+            ),
             (
                 "api002-skip-private-definitions",
                 api002_skip_private_definitions.is_some(),
@@ -935,8 +949,10 @@ mod tests {
     #[test]
     fn both_files_support_the_older_names() {
         let older = "warnings_as_errors = true\ndocstring_convention = \"google\"\n\
+                     api001_skip_private_definitions = false\n\
                      api002_skip_private_definitions = false\nimport_paths = [\"shared\"]\n";
         let newer = "warnings-as-errors = true\ndocstring-convention = \"google\"\n\
+                     api001-skip-private-definitions = false\n\
                      api002-skip-private-definitions = false\nimport-paths = [\"shared\"]\n";
         assert_eq!(read_both(newer).unwrap(), read_both(older).unwrap());
     }

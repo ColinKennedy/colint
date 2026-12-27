@@ -389,6 +389,9 @@ impl<'a> Linter<'a> {
     /// Reports a function whose first statement (after any docstring) is an
     /// `if` with no `elif`/`else` whose only body statement is a `return`.
     fn check_predicate_guard(&mut self, function: Node) {
+        if self.cfg.api001_skip_private_definitions && is_private_definition(function, self.src) {
+            return;
+        }
         let Some(body) = function.child_by_field_name("body") else {
             return;
         };
@@ -2409,6 +2412,75 @@ def ignored():
             "app.py"
         )
         .contains(&"API-001".to_string()));
+    }
+
+    #[test]
+    fn predicate_guard_skips_private_definitions_by_default() {
+        let source = r#"
+class _PrivateClass:
+    def public_method(self, value):
+        if not value:
+            return
+        work()
+
+class PublicClass:
+    def _protected_method(self, value):
+        if not value:
+            return
+        work()
+
+    def __private_method(self, value):
+        if not value:
+            return
+        work()
+
+    def public_method(self, value):
+        if not value:
+            return
+        work()
+
+def _private_function(value):
+    if not value:
+        return
+    work()
+
+def public_function(value):
+    if not value:
+        return
+    work()
+"#;
+        let lines = |config: &Config| {
+            analyze(Path::new("app.py"), source, config, false)
+                .iter()
+                .filter(|finding| finding.code == "API-001")
+                .map(|finding| finding.line)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(vec![20, 30], lines(&Config::default()));
+
+        let config = Config {
+            api001_skip_private_definitions: false,
+            ..Config::default()
+        };
+        assert_eq!(vec![4, 10, 15, 20, 25, 30], lines(&config));
+    }
+
+    #[test]
+    fn predicate_guard_allows_validators_that_raise() {
+        let config = Config {
+            api001_skip_private_definitions: false,
+            ..Config::default()
+        };
+        for name in ["_validate_thing", "validate_thing"] {
+            let source = format!(
+                "def {name}():\n    if _SOMETHING:\n        raise EnvironmentError(\"Something is wrong!\")\n\n\ndef foo():\n    {name}()\n    more.lines()\n"
+            );
+            for config in [&Config::default(), &config] {
+                assert!(analyze(Path::new("app.py"), &source, config, false)
+                    .iter()
+                    .all(|finding| finding.code != "API-001"));
+            }
+        }
     }
 
     #[test]
