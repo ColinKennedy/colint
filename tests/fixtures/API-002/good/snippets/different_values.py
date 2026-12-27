@@ -1,3 +1,4 @@
+# Two uses that look up different values.
 (thing["0"], thing[0])
 (thing["foo"], thing[b"foo"])
 (thing["\n"], thing[r"\n"])

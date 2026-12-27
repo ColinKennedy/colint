@@ -12,6 +12,9 @@ inside of it says what to expect from that rule:
 | `good/snippets/`, `bad/snippets/` | The same, after each line is put into a template |
 | `templates/` | Neither, until an uppercase name such as `VALUE` is filled in |
 
+Some snippets are pairs, such as `(thing["foo"].append(1), thing["foo"])`. The
+comment above them says what the second half is for.
+
 To add a test, add a file to `good/`, `bad/`, `bad/two_findings/`, or
 `good/private/`. "Good" and "bad" are only about the rule that the folder is named
 after. Another rule may still report the file.

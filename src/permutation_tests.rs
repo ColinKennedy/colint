@@ -366,10 +366,10 @@ fn api001_private_definitions_are_only_checked_on_request() {
 
 // API-002 loft-from-caller --------------------------------------------------
 
-/// Where a template's value belongs, by the name of the template's folder.
-const API002_DESTINATIONS: &[(&str, &str)] = &[
-    ("passed_to_consume", "to `consume`"),
-    ("used_in_place", "into the caller"),
+/// The function that receives a template's value, by the template's folder.
+const API002_CONSUMERS: &[(&str, Option<&str>)] = &[
+    ("passed_to_consume", Some("consume")),
+    ("used_in_place", None),
 ];
 
 const fn api002(expected: usize) -> Case {
@@ -387,13 +387,36 @@ fn api002_checking_private_definitions() -> Config {
     }
 }
 
-/// Every lookup of one hard-coded value, with or without calls.
-fn api002_lookups() -> Vec<String> {
+/// Lookups of one hard-coded value, each with the value that the message names.
+fn api002_values() -> Vec<(String, String)> {
     [
-        statements_of("API-002/bad/snippets/one_value"),
-        statements_of("API-002/bad/snippets/one_value_through_calls"),
+        named_as_written("API-002/bad/snippets/one_value"),
+        pairs_of("API-002/bad/snippets/unusual_spelling"),
     ]
     .concat()
+}
+
+/// The same as `api002_values`, along with lookups that call something.
+fn api002_lookups() -> Vec<(String, String)> {
+    let calls = named_as_written("API-002/bad/snippets/one_value_through_calls");
+    [api002_values(), calls].concat()
+}
+
+fn named_as_written(snippets: &str) -> Vec<(String, String)> {
+    statements_of(snippets)
+        .into_iter()
+        .map(|lookup| (lookup.clone(), lookup))
+        .collect()
+}
+
+fn without_values(lookups: Vec<(String, String)>) -> Vec<String> {
+    lookups.into_iter().map(|(lookup, _)| lookup).collect()
+}
+
+/// The message for `thing`, when it is only used to get `value`.
+fn api002_message(value: &str, consumer: Option<&str>) -> String {
+    let consumer = consumer.map_or(String::new(), |name| format!(" for `{name}`"));
+    format!("parameter `thing` is only used to get `{value}`{consumer}; let the caller pass that value instead")
 }
 
 /// Checks that `fixture` gives one finding, with this message.
@@ -429,13 +452,11 @@ fn api002_permutations() {
 #[test]
 fn api002_lookups_are_reported_in_every_position() {
     let mut failures = Vec::new();
-    for (folder, destination) in API002_DESTINATIONS {
-        let message =
-            format!("parameter `thing` is only queried once; loft its queried value {destination}");
+    for (folder, consumer) in API002_CONSUMERS {
         for template in fixtures_in(&format!("API-002/templates/one_use/{folder}")) {
-            for lookup in api002_lookups() {
+            for (lookup, value) in api002_lookups() {
                 let fixture = template.with("VALUE", &lookup);
-                check_api002_message(&fixture, &message, &mut failures);
+                check_api002_message(&fixture, &api002_message(&value, *consumer), &mut failures);
             }
         }
     }
@@ -445,7 +466,7 @@ fn api002_lookups_are_reported_in_every_position() {
 #[test]
 fn api002_other_uses_are_never_reported() {
     let mut failures = Vec::new();
-    for (folder, _) in API002_DESTINATIONS {
+    for (folder, _) in API002_CONSUMERS {
         for template in fixtures_in(&format!("API-002/templates/one_use/{folder}")) {
             for lookup in statements_of("API-002/good/snippets/not_one_value") {
                 check_variant(api002(0), &template.with("VALUE", &lookup), &mut failures);
@@ -459,11 +480,11 @@ fn api002_other_uses_are_never_reported() {
 fn api002_reports_the_fixed_part_of_a_partly_computed_lookup() {
     let mut failures = Vec::new();
     for template in fixtures_in("API-002/templates/one_use/passed_to_consume") {
-        for lookup in statements_of("API-002/bad/snippets/partly_computed") {
-            // `consume` receives something else than the value to loft.
+        for (lookup, value) in pairs_of("API-002/bad/snippets/partly_computed") {
+            // `consume` receives something else than the value to pass.
             check_api002_message(
                 &template.with("VALUE", &lookup),
-                "parameter `thing` is only queried once; loft its queried value into the caller",
+                &api002_message(&value, None),
                 &mut failures,
             );
         }
@@ -482,10 +503,10 @@ fn check_api002_changes(templates: &str, placeholder: &str, snippets: &str) {
                 &mut failures,
             );
         }
-        for target in statements_of(&format!("API-002/bad/snippets/{snippets}")) {
+        for (target, value) in pairs_of(&format!("API-002/bad/snippets/{snippets}")) {
             check_api002_message(
                 &template.with(placeholder, &target),
-                "parameter `thing` is only queried once; loft its queried value into the caller",
+                &api002_message(&value, None),
                 &mut failures,
             );
         }
@@ -511,33 +532,23 @@ fn api002_private_definitions_are_only_checked_on_request() {
 #[test]
 fn api002_private_definitions_may_use_a_value_in_any_way() {
     let checked = api002_checking_private_definitions();
+    let one_value = without_values(api002_values());
+    let calls = statements_of("API-002/bad/snippets/one_value_through_calls");
+    let bad_writes = without_values(pairs_of("API-002/bad/snippets/writes"));
+    let good_writes = statements_of("API-002/good/snippets/writes");
+    let bad_actions = without_values(pairs_of("API-002/bad/snippets/actions"));
+    let good_actions = statements_of("API-002/good/snippets/actions");
     for (templates, placeholder, values, expected) in [
-        (
-            "one_use/passed_to_consume",
-            "VALUE",
-            "bad/snippets/one_value",
-            1,
-        ),
-        (
-            "one_use/used_in_place",
-            "VALUE",
-            "bad/snippets/one_value",
-            1,
-        ),
-        (
-            "one_use/used_in_place",
-            "VALUE",
-            "bad/snippets/one_value_through_calls",
-            1,
-        ),
-        ("write", "TARGET", "bad/snippets/writes", 1),
-        ("write", "TARGET", "good/snippets/writes", 0),
-        ("action", "ACTION", "bad/snippets/actions", 1),
-        ("action", "ACTION", "good/snippets/actions", 0),
+        ("one_use/passed_to_consume", "VALUE", &one_value, 1),
+        ("one_use/used_in_place", "VALUE", &one_value, 1),
+        ("one_use/used_in_place", "VALUE", &calls, 1),
+        ("write", "TARGET", &bad_writes, 1),
+        ("write", "TARGET", &good_writes, 0),
+        ("action", "ACTION", &bad_actions, 1),
+        ("action", "ACTION", &good_actions, 0),
     ] {
-        let values = statements_of(&format!("API-002/{values}"));
         for template in fixtures_in(&format!("API-002/templates/{templates}")) {
-            for value in &values {
+            for value in values {
                 let Fixture { name, source } = template.with(placeholder, value);
                 let mut private = vec![source.replace("def run(", "def _run(")];
                 if source.contains("class Runner:") {
@@ -560,9 +571,9 @@ fn api002_private_definitions_may_use_a_value_in_any_way() {
 #[test]
 fn api002_uses_of_different_values_are_never_reported() {
     let mut failures = Vec::new();
-    let lookups = api002_lookups();
+    let lookups = without_values(api002_lookups());
     let others = statements_of("API-002/good/snippets/beside_one_value");
-    for (folder, _) in API002_DESTINATIONS {
+    for (folder, _) in API002_CONSUMERS {
         for template in fixtures_in(&format!("API-002/templates/two_uses/{folder}")) {
             for lookup in &lookups {
                 for other in &others {
@@ -581,13 +592,13 @@ fn api002_uses_of_different_values_are_never_reported() {
 fn api002_reads_beside_writes_are_never_reported() {
     let mut failures = Vec::new();
     for template in fixtures_in("API-002/templates/read_and_write") {
-        for lookup in api002_lookups() {
+        for (lookup, _) in api002_lookups() {
             for target in statements_of("API-002/good/snippets/writes") {
                 let fixture = template.with("VALUE", &lookup).with("TARGET", &target);
                 check_api002_is_silent(&fixture, &mut failures);
             }
         }
-        for lookup in statements_of("API-002/bad/snippets/one_value") {
+        for (lookup, _) in api002_values() {
             let fixture = template.with("VALUE", &lookup).with("TARGET", &lookup);
             check_api002_is_silent(&fixture, &mut failures);
         }
@@ -598,14 +609,11 @@ fn api002_reads_beside_writes_are_never_reported() {
 #[test]
 fn api002_repeating_one_lookup_is_reported() {
     let mut failures = Vec::new();
-    for (folder, destination) in API002_DESTINATIONS {
-        let message = format!(
-            "parameter `thing` is only queried for one value; loft its queried value {destination}"
-        );
+    for (folder, consumer) in API002_CONSUMERS {
         for template in fixtures_in(&format!("API-002/templates/two_uses/{folder}")) {
-            for lookup in statements_of("API-002/bad/snippets/one_value") {
+            for (lookup, value) in api002_values() {
                 let fixture = template.with("FIRST", &lookup).with("SECOND", &lookup);
-                check_api002_message(&fixture, &message, &mut failures);
+                check_api002_message(&fixture, &api002_message(&value, *consumer), &mut failures);
             }
         }
     }
@@ -620,7 +628,7 @@ fn api002_repeated_lookups_are_compared_by_value() {
         ("good/snippets/different_values", 0),
     ] {
         for (left, right) in pairs_of(&format!("API-002/{pairs}")) {
-            for (folder, _) in API002_DESTINATIONS {
+            for (folder, _) in API002_CONSUMERS {
                 for template in fixtures_in(&format!("API-002/templates/two_uses/{folder}")) {
                     for (first, second) in [(&left, &right), (&right, &left)] {
                         let fixture = template.with("FIRST", first).with("SECOND", second);
@@ -634,34 +642,95 @@ fn api002_repeated_lookups_are_compared_by_value() {
 }
 
 #[test]
-fn api002_messages() {
-    let once = "parameter `thing` is only queried once; loft its queried value to `consume`";
-    for (name, message) in [
-        ("local_as_keyword", once),
-        ("method_call", once),
-        ("multiline_argument", once),
-        ("multiline_local", once),
+fn api002_messages_name_the_value() {
+    for (name, parameter, value) in [
+        ("local_as_keyword", "thing", "`thing.value()` for `consume`"),
+        ("method_call", "thing", "`thing.value()` for `consume`"),
         (
-            "one_value_for_three_consumers",
-            "parameter `rows` is only queried for one value; loft its queried value into the caller",
+            "multiline_argument",
+            "thing",
+            "`thing.value()` for `consume`",
+        ),
+        ("multiline_local", "thing", "`thing.value()` for `consume`"),
+        ("one_value_for_three_consumers", "rows", "`rows[1:]`"),
+        ("one_value_for_one_consumer", "rows", "`rows[1:]` for `use`"),
+        (
+            "action_then_write_on_one_value",
+            "config",
+            r#"`config["paths"]`"#,
+        ),
+        ("one_value_in_mixed_quotes", "config", "`config['paths']`"),
+        (
+            "deeply_nested",
+            "app",
+            r#"`app.state["users"][0].profile().settings["theme"][-1]`"#,
         ),
         (
-            "one_value_for_one_consumer",
-            "parameter `rows` is only queried for one value; loft its queried value to `use`",
+            "deeply_nested_then_computed",
+            "app",
+            r#"`app.state["users"][0]`"#,
         ),
+        // Arguments are only repeated when they are short.
+        (
+            "short_call_arguments",
+            "thing",
+            r#"`thing.get("name",  None)` for `use`"#,
+        ),
+        (
+            "multiline_call_arguments",
+            "thing",
+            "`thing.get(...)` for `use`",
+        ),
+        (
+            "long_call_arguments",
+            "thing",
+            "`thing.get(...).name` for `use`",
+        ),
+        (
+            "commented_call_arguments",
+            "thing",
+            "`thing.get(...)` for `use`",
+        ),
+        // Keys stay on one line.
+        (
+            "loose_key_layout",
+            "thing",
+            r#"`thing[0, 1]["a" 'b'][-1]` for `use`"#,
+        ),
+        ("multiline_string_key", "thing", "`thing[...]` for `use`"),
+    ] {
+        check_api002_file(name, &format!("parameter `{parameter}` is only used to get {value}; let the caller pass that value instead"));
+    }
+}
+
+#[test]
+fn api002_messages_name_the_values_of_several_parameters() {
+    for (name, values) in [
         (
             "two_repeated_parameters",
-            "parameters `left` and `right` are only queried for one value each; loft their queried values to `use`",
+            "`left[0]` and `right[0]` for `use`",
         ),
         (
             "one_of_two_parameters_is_repeated",
-            "parameters `left` and `right` are only queried for one value each; loft their queried values to `use`",
+            "`left[0]` and `right[0]` for `use`",
+        ),
+        (
+            "two_parameters_with_different_lookups",
+            r#"`left[0]` and `right["a"].b` for `use`"#,
+        ),
+        (
+            "two_parameters_for_two_consumers",
+            "`left[0]` and `right[0]`",
         ),
     ] {
-        let source = fixture(&format!("API-002/bad/{name}"));
-        let findings = analyze_code(api002(1), &source, &Config::default(), false);
-        assert_eq!(vec![message], messages_of(&findings), "{name}");
+        check_api002_file(name, &format!("parameters `left` and `right` are only used to get {values}; let the caller pass those values instead"));
     }
+}
+
+fn check_api002_file(name: &str, message: &str) {
+    let source = fixture(&format!("API-002/bad/{name}"));
+    let findings = analyze_code(api002(1), &source, &Config::default(), false);
+    assert_eq!(vec![message], messages_of(&findings), "{name}");
 }
 
 // API-003 redundant-type-hint -----------------------------------------------
