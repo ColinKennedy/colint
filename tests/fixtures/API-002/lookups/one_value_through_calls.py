@@ -1,0 +1,9 @@
+thing.foo()
+thing.foo(key)
+thing.foo.bar()
+thing.foo().bar
+thing.foo().bar()
+thing["foo"]()
+thing["foo"].bar()
+thing.foo()["bar"]
+thing.foo[0].bar()["fizz"][-1].buzz

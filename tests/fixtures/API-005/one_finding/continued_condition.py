@@ -1,0 +1,2 @@
+assert ready \
+    and other

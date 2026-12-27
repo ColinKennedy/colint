@@ -1,0 +1,1 @@
+assert value  # noqa

@@ -1,0 +1,7 @@
+thing["foo"][key]
+thing["foo"][key:]
+thing["foo"][:]
+thing[1:][key]
+thing.foo.bar[key]
+thing.foo()[key]
+thing["foo"][key]["bar"]

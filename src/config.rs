@@ -642,10 +642,10 @@ mod tests {
 
     #[test]
     fn strict_escalates_warnings_except_for_disabled_rules() {
-        use crate::{run, Cli};
+        use crate::{fixtures::fixture, run, Cli};
         use clap::Parser;
 
-        let source = "def run(value):\n    if not value:\n        return\n    work()\n";
+        let source = &fixture("API-001/one_finding/guard_clause");
         let project = Project::new(&[
             (
                 ".colint.toml",

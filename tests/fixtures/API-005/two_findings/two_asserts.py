@@ -1,0 +1,2 @@
+assert first
+assert second
