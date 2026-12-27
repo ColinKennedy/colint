@@ -42,10 +42,8 @@ with a before and after snippet, followed by the justification and the details.
 ## Tests
 
 Python that the tests analyze lives in `tests/fixtures`, not in Rust strings.
-Each rule has a folder. Its `clean`, `one_finding`, and `two_findings` folders say
-how often every file inside must report the rule, and `src/permutation_tests.rs`
-picks up new files there by itself. API-002 also has templates, where an uppercase
-name such as `VALUE` is replaced by each line of a file in `lookups`.
+Its [README](tests/fixtures/README.md) explains the folders, which are named after
+the outcome to expect.
 
 ## Configuration and strict mode
 

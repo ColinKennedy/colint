@@ -79,7 +79,7 @@ const LINE_PRESERVING: &[(&str, Transform)] = &[
 /// Transformations that move statements to other lines.
 const LINE_SHIFTING: &[(&str, Transform)] = &[
     ("preamble", |s| {
-        static PREAMBLE: LazyLock<String> = LazyLock::new(|| fixture("layout/preamble"));
+        static PREAMBLE: LazyLock<String> = LazyLock::new(|| fixture("templates/preamble"));
         Some(format!("{}\n{s}", *PREAMBLE))
     }),
     ("blank-lines", |s| {
@@ -296,23 +296,80 @@ fn assert_no_failures(failures: &[String]) {
     );
 }
 
-const CLEAN: (&str, usize) = ("clean", 0);
-const ONE_FINDING: (&str, usize) = ("one_finding", 1);
-const TWO_FINDINGS: (&str, usize) = ("two_findings", 2);
+/// Checks that private definitions are only reported with `checked`, which must
+/// turn off the setting that skips them.
+fn check_private(code: &'static str, checked: &Config) {
+    let mut failures = Vec::new();
+    for fixture in fixtures_in(&format!("{code}/good/private")) {
+        let case = |expected| Case {
+            code,
+            path: "app.py",
+            expected,
+        };
+        check_variant(case(0), &fixture, &mut failures);
+        let findings = analyze_code(case(1), &fixture.source, checked, false);
+        assert_eq!(1, findings.len(), "{}", fixture.name);
+    }
+    assert_no_failures(&failures);
+}
+
+/// The folder of a fixture must say what to expect from it. Templates are neither
+/// good nor bad until they are filled in.
+#[test]
+fn every_fixture_is_in_a_folder_that_names_its_outcome() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for entry in WalkDir::new(&root) {
+        let entry = entry.expect("readable entry");
+        let path = entry
+            .path()
+            .strip_prefix(&root)
+            .expect("path below the root");
+        if !path.extension().is_some_and(|extension| extension == "py") {
+            continue;
+        }
+        let folders = path
+            .components()
+            .filter(|part| {
+                ["good", "bad", "templates"]
+                    .iter()
+                    .any(|name| part.as_os_str() == *name)
+            })
+            .count();
+        assert_eq!(
+            1,
+            folders,
+            "{} must be in good, bad, or templates",
+            path.display()
+        );
+    }
+}
+
+const GOOD: (&str, usize) = ("good", 0);
+const BAD: (&str, usize) = ("bad", 1);
+const BAD_TWICE: (&str, usize) = ("bad/two_findings", 2);
 
 // API-001 predicate-in-function ---------------------------------------------
 
 #[test]
 fn api001_permutations() {
-    run("API-001", "app.py", &[ONE_FINDING, CLEAN]);
+    run("API-001", "app.py", &[BAD, GOOD]);
+}
+
+#[test]
+fn api001_private_definitions_are_only_checked_on_request() {
+    let checked = Config {
+        api001_skip_private_definitions: false,
+        ..Config::default()
+    };
+    check_private("API-001", &checked);
 }
 
 // API-002 loft-from-caller --------------------------------------------------
 
 /// Where a template's value belongs, by the name of the template's folder.
 const API002_DESTINATIONS: &[(&str, &str)] = &[
-    ("to_consume", "to `consume`"),
-    ("into_caller", "into the caller"),
+    ("passed_to_consume", "to `consume`"),
+    ("used_in_place", "into the caller"),
 ];
 
 const fn api002(expected: usize) -> Case {
@@ -333,8 +390,8 @@ fn api002_checking_private_definitions() -> Config {
 /// Every lookup of one hard-coded value, with or without calls.
 fn api002_lookups() -> Vec<String> {
     [
-        statements_of("API-002/lookups/one_value"),
-        statements_of("API-002/lookups/one_value_through_calls"),
+        statements_of("API-002/bad/snippets/one_value"),
+        statements_of("API-002/bad/snippets/one_value_through_calls"),
     ]
     .concat()
 }
@@ -366,7 +423,7 @@ fn check_api002_is_silent(fixture: &Fixture, failures: &mut Vec<String>) {
 
 #[test]
 fn api002_permutations() {
-    run("API-002", "app.py", &[ONE_FINDING, CLEAN]);
+    run("API-002", "app.py", &[BAD, GOOD]);
 }
 
 #[test]
@@ -375,7 +432,7 @@ fn api002_lookups_are_reported_in_every_position() {
     for (folder, destination) in API002_DESTINATIONS {
         let message =
             format!("parameter `thing` is only queried once; loft its queried value {destination}");
-        for template in fixtures_in(&format!("API-002/one_use/{folder}")) {
+        for template in fixtures_in(&format!("API-002/templates/one_use/{folder}")) {
             for lookup in api002_lookups() {
                 let fixture = template.with("VALUE", &lookup);
                 check_api002_message(&fixture, &message, &mut failures);
@@ -389,8 +446,8 @@ fn api002_lookups_are_reported_in_every_position() {
 fn api002_other_uses_are_never_reported() {
     let mut failures = Vec::new();
     for (folder, _) in API002_DESTINATIONS {
-        for template in fixtures_in(&format!("API-002/one_use/{folder}")) {
-            for lookup in statements_of("API-002/lookups/not_one_value") {
+        for template in fixtures_in(&format!("API-002/templates/one_use/{folder}")) {
+            for lookup in statements_of("API-002/good/snippets/not_one_value") {
                 check_variant(api002(0), &template.with("VALUE", &lookup), &mut failures);
             }
         }
@@ -401,8 +458,8 @@ fn api002_other_uses_are_never_reported() {
 #[test]
 fn api002_reports_the_fixed_part_of_a_partly_computed_lookup() {
     let mut failures = Vec::new();
-    for template in fixtures_in("API-002/one_use/to_consume") {
-        for lookup in statements_of("API-002/lookups/partly_computed") {
+    for template in fixtures_in("API-002/templates/one_use/passed_to_consume") {
+        for lookup in statements_of("API-002/bad/snippets/partly_computed") {
             // `consume` receives something else than the value to loft.
             check_api002_message(
                 &template.with("VALUE", &lookup),
@@ -415,17 +472,17 @@ fn api002_reports_the_fixed_part_of_a_partly_computed_lookup() {
 }
 
 /// Checks templates that change `placeholder` instead of using its value.
-fn check_api002_changes(templates: &str, placeholder: &str, targets: &str) {
+fn check_api002_changes(templates: &str, placeholder: &str, snippets: &str) {
     let mut failures = Vec::new();
-    for template in fixtures_in(templates) {
-        for target in statements_of(&format!("{targets}/clean")) {
+    for template in fixtures_in(&format!("API-002/templates/{templates}")) {
+        for target in statements_of(&format!("API-002/good/snippets/{snippets}")) {
             check_variant(
                 api002(0),
                 &template.with(placeholder, &target),
                 &mut failures,
             );
         }
-        for target in statements_of(&format!("{targets}/one_finding")) {
+        for target in statements_of(&format!("API-002/bad/snippets/{snippets}")) {
             check_api002_message(
                 &template.with(placeholder, &target),
                 "parameter `thing` is only queried once; loft its queried value into the caller",
@@ -438,45 +495,48 @@ fn check_api002_changes(templates: &str, placeholder: &str, targets: &str) {
 
 #[test]
 fn api002_writes_only_need_the_part_that_they_change() {
-    check_api002_changes("API-002/write", "TARGET", "API-002/write_targets");
+    check_api002_changes("write", "TARGET", "writes");
 }
 
 #[test]
 fn api002_actions_only_need_the_part_that_they_act_on() {
-    check_api002_changes("API-002/action", "ACTION", "API-002/actions");
+    check_api002_changes("action", "ACTION", "actions");
 }
 
 #[test]
 fn api002_private_definitions_are_only_checked_on_request() {
-    let mut failures = Vec::new();
-    for fixture in fixtures_in("API-002/private") {
-        check_variant(api002(0), &fixture, &mut failures);
-        let checked = api002_checking_private_definitions();
-        let findings = analyze_code(api002(1), &fixture.source, &checked, false);
-        assert_eq!(1, findings.len(), "{}", fixture.name);
-    }
-    assert_no_failures(&failures);
+    check_private("API-002", &api002_checking_private_definitions());
 }
 
 #[test]
 fn api002_private_definitions_may_use_a_value_in_any_way() {
     let checked = api002_checking_private_definitions();
     for (templates, placeholder, values, expected) in [
-        ("one_use/to_consume", "VALUE", "lookups/one_value", 1),
-        ("one_use/into_caller", "VALUE", "lookups/one_value", 1),
         (
-            "one_use/into_caller",
+            "one_use/passed_to_consume",
             "VALUE",
-            "lookups/one_value_through_calls",
+            "bad/snippets/one_value",
             1,
         ),
-        ("write", "TARGET", "write_targets/one_finding", 1),
-        ("write", "TARGET", "write_targets/clean", 0),
-        ("action", "ACTION", "actions/one_finding", 1),
-        ("action", "ACTION", "actions/clean", 0),
+        (
+            "one_use/used_in_place",
+            "VALUE",
+            "bad/snippets/one_value",
+            1,
+        ),
+        (
+            "one_use/used_in_place",
+            "VALUE",
+            "bad/snippets/one_value_through_calls",
+            1,
+        ),
+        ("write", "TARGET", "bad/snippets/writes", 1),
+        ("write", "TARGET", "good/snippets/writes", 0),
+        ("action", "ACTION", "bad/snippets/actions", 1),
+        ("action", "ACTION", "good/snippets/actions", 0),
     ] {
         let values = statements_of(&format!("API-002/{values}"));
-        for template in fixtures_in(&format!("API-002/{templates}")) {
+        for template in fixtures_in(&format!("API-002/templates/{templates}")) {
             for value in &values {
                 let Fixture { name, source } = template.with(placeholder, value);
                 let mut private = vec![source.replace("def run(", "def _run(")];
@@ -501,9 +561,9 @@ fn api002_private_definitions_may_use_a_value_in_any_way() {
 fn api002_uses_of_different_values_are_never_reported() {
     let mut failures = Vec::new();
     let lookups = api002_lookups();
-    let others = statements_of("API-002/lookups/not_one_value_beside_another");
+    let others = statements_of("API-002/good/snippets/beside_one_value");
     for (folder, _) in API002_DESTINATIONS {
-        for template in fixtures_in(&format!("API-002/two_uses/{folder}")) {
+        for template in fixtures_in(&format!("API-002/templates/two_uses/{folder}")) {
             for lookup in &lookups {
                 for other in &others {
                     for (first, second) in [(lookup, other), (other, lookup)] {
@@ -520,14 +580,14 @@ fn api002_uses_of_different_values_are_never_reported() {
 #[test]
 fn api002_reads_beside_writes_are_never_reported() {
     let mut failures = Vec::new();
-    for template in fixtures_in("API-002/read_and_write") {
+    for template in fixtures_in("API-002/templates/read_and_write") {
         for lookup in api002_lookups() {
-            for target in statements_of("API-002/lookups/different_write_target") {
+            for target in statements_of("API-002/good/snippets/writes") {
                 let fixture = template.with("VALUE", &lookup).with("TARGET", &target);
                 check_api002_is_silent(&fixture, &mut failures);
             }
         }
-        for lookup in statements_of("API-002/lookups/one_value") {
+        for lookup in statements_of("API-002/bad/snippets/one_value") {
             let fixture = template.with("VALUE", &lookup).with("TARGET", &lookup);
             check_api002_is_silent(&fixture, &mut failures);
         }
@@ -542,8 +602,8 @@ fn api002_repeating_one_lookup_is_reported() {
         let message = format!(
             "parameter `thing` is only queried for one value; loft its queried value {destination}"
         );
-        for template in fixtures_in(&format!("API-002/two_uses/{folder}")) {
-            for lookup in statements_of("API-002/lookups/one_value") {
+        for template in fixtures_in(&format!("API-002/templates/two_uses/{folder}")) {
+            for lookup in statements_of("API-002/bad/snippets/one_value") {
                 let fixture = template.with("FIRST", &lookup).with("SECOND", &lookup);
                 check_api002_message(&fixture, &message, &mut failures);
             }
@@ -555,10 +615,13 @@ fn api002_repeating_one_lookup_is_reported() {
 #[test]
 fn api002_repeated_lookups_are_compared_by_value() {
     let mut failures = Vec::new();
-    for (pairs, expected) in [("same_value", 1), ("different_values", 0)] {
-        for (left, right) in pairs_of(&format!("API-002/lookups/{pairs}")) {
+    for (pairs, expected) in [
+        ("bad/snippets/same_value", 1),
+        ("good/snippets/different_values", 0),
+    ] {
+        for (left, right) in pairs_of(&format!("API-002/{pairs}")) {
             for (folder, _) in API002_DESTINATIONS {
-                for template in fixtures_in(&format!("API-002/two_uses/{folder}")) {
+                for template in fixtures_in(&format!("API-002/templates/two_uses/{folder}")) {
                     for (first, second) in [(&left, &right), (&right, &left)] {
                         let fixture = template.with("FIRST", first).with("SECOND", second);
                         check_variant(api002(expected), &fixture, &mut failures);
@@ -571,8 +634,13 @@ fn api002_repeated_lookups_are_compared_by_value() {
 }
 
 #[test]
-fn api002_repeated_lookup_messages() {
+fn api002_messages() {
+    let once = "parameter `thing` is only queried once; loft its queried value to `consume`";
     for (name, message) in [
+        ("local_as_keyword", once),
+        ("method_call", once),
+        ("multiline_argument", once),
+        ("multiline_local", once),
         (
             "one_value_for_three_consumers",
             "parameter `rows` is only queried for one value; loft its queried value into the caller",
@@ -590,21 +658,9 @@ fn api002_repeated_lookup_messages() {
             "parameters `left` and `right` are only queried for one value each; loft their queried values to `use`",
         ),
     ] {
-        let source = fixture(&format!("API-002/messages/{name}"));
+        let source = fixture(&format!("API-002/bad/{name}"));
         let findings = analyze_code(api002(1), &source, &Config::default(), false);
         assert_eq!(vec![message], messages_of(&findings), "{name}");
-    }
-}
-
-#[test]
-fn api002_targets_survive_layout() {
-    for Fixture { name, source } in fixtures_in("API-002/to_consume") {
-        let findings = analyze_code(api002(1), &source, &Config::default(), false);
-        assert_eq!(
-            vec!["parameter `thing` is only queried once; loft its queried value to `consume`"],
-            messages_of(&findings),
-            "{name}"
-        );
     }
 }
 
@@ -612,14 +668,14 @@ fn api002_targets_survive_layout() {
 
 #[test]
 fn api003_permutations() {
-    run("API-003", "app.py", &[ONE_FINDING, CLEAN]);
+    run("API-003", "app.py", &[BAD, GOOD]);
 }
 
 // API-004 empty-string-return -----------------------------------------------
 
 #[test]
 fn api004_permutations() {
-    run("API-004", "app.py", &[ONE_FINDING, TWO_FINDINGS, CLEAN]);
+    run("API-004", "app.py", &[BAD, BAD_TWICE, GOOD]);
 }
 
 #[test]
@@ -634,7 +690,7 @@ fn api004_message_depends_on_annotation() {
             "empty string is returned; use `return None` and add `None` to this function's return annotation",
         ),
     ] {
-        for Fixture { name, source } in fixtures_in(&format!("API-004/{folder}")) {
+        for Fixture { name, source } in fixtures_in(&format!("API-004/bad/{folder}")) {
             let messages = analyze(Path::new("app.py"), &source, &Config::default(), false)
                 .into_iter()
                 .filter(|finding| finding.code == "API-004")
@@ -649,14 +705,14 @@ fn api004_message_depends_on_annotation() {
 
 #[test]
 fn api005_permutations() {
-    run("API-005", "app.py", &[ONE_FINDING, TWO_FINDINGS, CLEAN]);
+    run("API-005", "app.py", &[BAD, BAD_TWICE, GOOD]);
     for path in [
         "latest.py",
         "contest/app.py",
         "src/attestation.py",
         "pytest_plugin.py",
     ] {
-        run("API-005", path, &[ONE_FINDING]);
+        run("API-005", path, &[BAD]);
     }
 }
 
@@ -670,7 +726,7 @@ fn api005_allows_the_same_asserts_in_tests() {
         "project/Tests/helpers.py",
         "testing/fixtures.py",
     ] {
-        run("API-005", path, &[("one_finding", 0)]);
+        run("API-005", path, &[("bad", 0)]);
     }
 }
 
@@ -678,35 +734,35 @@ fn api005_allows_the_same_asserts_in_tests() {
 
 #[test]
 fn api006_permutations() {
-    run("API-006", "app.py", &[ONE_FINDING, TWO_FINDINGS, CLEAN]);
+    run("API-006", "app.py", &[BAD, BAD_TWICE, GOOD]);
 }
 
 // API-007 bare-reraise -------------------------------------------------------
 
 #[test]
 fn api007_permutations() {
-    run("API-007", "app.py", &[ONE_FINDING, TWO_FINDINGS, CLEAN]);
+    run("API-007", "app.py", &[BAD, BAD_TWICE, GOOD]);
 }
 
 // API-008 silent-pass --------------------------------------------------------
 
 #[test]
 fn api008_permutations() {
-    run("API-008", "app.py", &[ONE_FINDING, CLEAN]);
+    run("API-008", "app.py", &[BAD, GOOD]);
 }
 
 // API-009 broad-suppress -----------------------------------------------------
 
 #[test]
 fn api009_permutations() {
-    run("API-009", "app.py", &[ONE_FINDING, CLEAN]);
+    run("API-009", "app.py", &[BAD, GOOD]);
 }
 
 // DOC-001 docstring-convention ----------------------------------------------
 
 #[test]
 fn doc001_permutations() {
-    run("DOC-001", "app.py", &[ONE_FINDING, CLEAN]);
+    run("DOC-001", "app.py", &[BAD, GOOD]);
 }
 
 #[test]
@@ -715,7 +771,7 @@ fn doc001_is_silent_for_other_conventions() {
         docstring_convention: "Google".into(),
         ..Config::default()
     };
-    let source = fixture("DOC-001/one_finding/single_asterisks");
+    let source = fixture("DOC-001/bad/single_asterisks");
     assert!(!analyze(Path::new("app.py"), &source, &config, false)
         .iter()
         .any(|f| f.code == "DOC-001"));
@@ -725,12 +781,12 @@ fn doc001_is_silent_for_other_conventions() {
 
 #[test]
 fn doc002_permutations() {
-    run("DOC-002", "app.py", &[ONE_FINDING, CLEAN]);
+    run("DOC-002", "app.py", &[BAD, GOOD]);
 }
 
 #[test]
 fn doc002_names_indirect_exceptions() {
-    let source = fixture("DOC-002/several_indirect_exceptions");
+    let source = fixture("DOC-002/bad/several_indirect_exceptions");
     let findings = analyze(Path::new("app.py"), &source, &Config::default(), false);
     assert_eq!(
         vec!["docstring documents `KeyError` and `OSError` in Raises but this function does not raise them directly"],
@@ -746,23 +802,23 @@ fn doc002_names_indirect_exceptions() {
 
 #[test]
 fn sty001_permutations() {
-    run("STY-001", "app.py", &[ONE_FINDING, TWO_FINDINGS, CLEAN]);
+    run("STY-001", "app.py", &[BAD, BAD_TWICE, GOOD]);
 }
 
 // STY-002 pytest-expected-left ----------------------------------------------
 
 #[test]
 fn sty002_permutations() {
-    run("STY-002", "test_app.py", &[ONE_FINDING, CLEAN]);
+    run("STY-002", "test_app.py", &[BAD, GOOD]);
     for path in ["tests/helpers.py", "app_test.py"] {
-        run("STY-002", path, &[ONE_FINDING]);
+        run("STY-002", path, &[BAD]);
     }
 }
 
 #[test]
 fn sty002_allows_the_same_asserts_outside_of_tests() {
     for path in ["app.py", "latest.py"] {
-        run("STY-002", path, &[("one_finding", 0)]);
+        run("STY-002", path, &[("bad", 0)]);
     }
 }
 
@@ -770,26 +826,26 @@ fn sty002_allows_the_same_asserts_outside_of_tests() {
 
 #[test]
 fn sty003_permutations() {
-    run("STY-003", "app.py", &[ONE_FINDING, CLEAN]);
+    run("STY-003", "app.py", &[BAD, GOOD]);
 }
 
 // STY-004 module-order ------------------------------------------------------
 
 #[test]
 fn sty004_permutations() {
-    run("STY-004", "app.py", &[ONE_FINDING, TWO_FINDINGS, CLEAN]);
+    run("STY-004", "app.py", &[BAD, BAD_TWICE, GOOD]);
 }
 
 // GUI-001 widget-tooltip ----------------------------------------------------
 
 #[test]
 fn gui001_permutations() {
-    run("GUI-001", "app.py", &[ONE_FINDING, TWO_FINDINGS, CLEAN]);
+    run("GUI-001", "app.py", &[BAD, BAD_TWICE, GOOD]);
 }
 
 // GUI-002 qt-model-parent ---------------------------------------------------
 
 #[test]
 fn gui002_permutations() {
-    run("GUI-002", "app.py", &[ONE_FINDING, CLEAN]);
+    run("GUI-002", "app.py", &[BAD, GOOD]);
 }

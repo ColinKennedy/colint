@@ -1,4 +1,4 @@
-# None of these read the same value as any lookup in `one_value.py`.
+# Good beside any lookup in `bad/snippets/one_value.py`, because the values differ.
 thing["other"]
 thing[-2]
 thing[2:]

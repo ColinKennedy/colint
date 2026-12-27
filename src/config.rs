@@ -645,7 +645,7 @@ mod tests {
         use crate::{fixtures::fixture, run, Cli};
         use clap::Parser;
 
-        let source = &fixture("API-001/one_finding/guard_clause");
+        let source = &fixture("API-001/bad/guard_clause");
         let project = Project::new(&[
             (
                 ".colint.toml",

@@ -1,8 +1,6 @@
 //! Python sources for the tests, kept as files in `tests/fixtures`.
 //!
-//! `<rule>/clean`, `<rule>/one_finding`, and `<rule>/two_findings` hold sources
-//! that must report the rule that many times. `src/permutation_tests.rs` checks
-//! every file in them, so adding a file there is enough to add a test.
+//! `tests/fixtures/README.md` explains what each folder means.
 
 use super::*;
 
