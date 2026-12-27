@@ -50,9 +50,10 @@ Settings are read from `.colint.toml` or from `[tool.colint]` in `pyproject.toml
 - Invalid TOML, unknown settings, unknown rules, a missing `extend` target, and an `extend` loop are errors. They are never silently replaced by the defaults.
 - `warnings-as-errors` escalates only warnings in files whose configuration sets it.
 
-`api002-skip-private-definitions` defaults to `true`. It skips API-002 for
-underscore-prefixed functions and methods, plus every member of an
-underscore-prefixed class. Set it to `false` to lint those definitions.
+`api001-skip-private-definitions` and `api002-skip-private-definitions` default
+to `true`. They skip API-001 and API-002 for underscore-prefixed functions and
+methods, plus every member of an underscore-prefixed class. Set either to
+`false` to lint those definitions with that rule.
 
 The closest explicit `strict` value in the inheritance chain applies to the whole chain and defaults to `false`. With `strict = true`, each `select` starts from all rules. Explicit ignores and legacy rule disables still apply. Resolving strictness before rule selection lets a child set `strict = false` to recover its parent's narrower selection.
 
