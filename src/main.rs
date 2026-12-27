@@ -27,7 +27,7 @@ macro_rules! static_regex {
 const RULES: &[Rule] = &[
     // API — function design and correctness
     Rule::new("API-001", "predicate-in-function", Severity::Warning, "Move the predicate to the caller so this function always performs work."),
-    Rule::new("API-002", "loft-from-caller", Severity::Warning, "Pass the queried value instead of the complex object when the object is not otherwise used."),
+    Rule::new("API-002", "loft-from-caller", Severity::Warning, "Take the value as a parameter when the rest of the object is not needed."),
     Rule::new("API-003", "redundant-type-hint", Severity::Error, "Remove the redundant local annotation; the locally defined callee already provides its return type."),
     Rule::new("API-004", "empty-string-return", Severity::Error, "Return None for a not-found result and include None in the return annotation."),
     Rule::new("API-005", "assert-in-production", Severity::Error, "Raise an explicit exception instead of assert in non-test code."),
@@ -444,54 +444,45 @@ impl<'a> Linter<'a> {
                 continue;
             }
             let uses = references(body, name, self.src);
-            let Some(queries) = queries_of_one_value(&uses, self.src) else {
+            let Some(lookups) = lookups_of_one_value(&uses, self.src) else {
                 continue;
             };
-            let targets = queries
+            let targets = lookups
                 .iter()
+                .filter_map(|lookup| lookup.last())
                 .map(|query| lofting_target(*query, body, self.src))
                 .collect::<HashSet<_>>();
             candidates.push(Loftable {
                 name,
+                value: lookup_text(name, &lookups[0], self.src),
                 target: match targets.len() {
                     1 => targets.into_iter().next().flatten(),
                     _ => None,
                 },
-                repeated: queries.len() > 1,
             });
         }
         if candidates.is_empty() {
             return;
         }
-        let names = candidates
-            .iter()
-            .map(|candidate| format!("`{}`", candidate.name))
-            .collect::<Vec<_>>();
-        let parameters = join_human(&names);
+        let quote_all = |text: fn(&Loftable) -> String| {
+            let items = candidates.iter().map(text).collect::<Vec<_>>();
+            join_human(&items)
+        };
+        let names = quote_all(|candidate| format!("`{}`", candidate.name));
+        let values = quote_all(|candidate| format!("`{}`", candidate.value));
         let targets = candidates
             .iter()
             .map(|candidate| candidate.target.as_deref())
             .collect::<HashSet<_>>();
-        let singular = candidates.len() == 1;
-        let destination = match targets.into_iter().collect::<Vec<_>>().as_slice() {
-            [Some(target)] => format!("to `{target}`"),
-            _ => "into the caller".to_string(),
+        let consumer = match targets.into_iter().collect::<Vec<_>>().as_slice() {
+            [Some(target)] => format!(" for `{target}`"),
+            _ => String::new(),
         };
-        let repeated = candidates.iter().any(|candidate| candidate.repeated);
-        let message = format!(
-            "{} {} {} only queried {}; loft {} queried {} {}",
-            if singular { "parameter" } else { "parameters" },
-            parameters,
-            if singular { "is" } else { "are" },
-            match (repeated, singular) {
-                (false, _) => "once",
-                (true, true) => "for one value",
-                (true, false) => "for one value each",
-            },
-            if singular { "its" } else { "their" },
-            if singular { "value" } else { "values" },
-            destination,
-        );
+        let message = if candidates.len() == 1 {
+            format!("parameter {names} is only used to get {values}{consumer}; let the caller pass that value instead")
+        } else {
+            format!("parameters {names} are only used to get {values}{consumer}; let the caller pass those values instead")
+        };
         self.report(function, "API-002", &message);
     }
 
@@ -1390,18 +1381,18 @@ fn references<'t>(scope: Node<'t>, name: &str, src: &str) -> Vec<Node<'t>> {
 /// A parameter that a function only needs in order to look up one value.
 struct Loftable<'a> {
     name: &'a str,
+    /// The value that the caller can pass instead, such as `config["paths"]`.
+    value: String,
     /// The function that consumes the value, when every use agrees on it.
     target: Option<String>,
-    /// Whether the value is looked up more than once.
-    repeated: bool,
 }
 
-/// The value that each of `uses` looks up, when that is the same value.
+/// The lookup that each of `uses` makes, when they all get the same value.
 ///
 /// Several uses must repeat one hard-coded lookup, such as `thing["foo"][-1]`.
 /// Calls do not count there because each one may return something else, but what
 /// they are called on does: `thing["foo"].upper()` only needs `thing["foo"]`.
-fn queries_of_one_value<'t>(uses: &[Node<'t>], src: &str) -> Option<Vec<Node<'t>>> {
+fn lookups_of_one_value<'t>(uses: &[Node<'t>], src: &str) -> Option<Vec<Vec<Node<'t>>>> {
     let mut lookups = uses
         .iter()
         .map(|reference| fixed_accesses(*reference))
@@ -1412,15 +1403,81 @@ fn queries_of_one_value<'t>(uses: &[Node<'t>], src: &str) -> Option<Vec<Node<'t>
         }
     }
     let expected = lookup_tokens(lookups.first()?, src);
-    lookups
-        .iter()
-        .map(|lookup| match lookup.as_slice() {
-            // A plain `thing.value` is not a query.
-            [only] if only.kind() == "attribute" => None,
-            _ if lookup_tokens(lookup, src) != expected => None,
-            _ => lookup.last().copied(),
-        })
-        .collect()
+    let gets_the_value = |lookup: &Vec<Node>| match lookup.as_slice() {
+        [] => false,
+        // A plain `thing.value` is not a query.
+        [only] if only.kind() == "attribute" => false,
+        lookup => lookup_tokens(lookup, src) == expected,
+    };
+    lookups.iter().all(gets_the_value).then_some(lookups)
+}
+
+/// Writes a lookup on one line, without unusual spacing or needless parentheses.
+fn lookup_text(name: &str, accesses: &[Node], src: &str) -> String {
+    let mut out = name.to_string();
+    for access in accesses {
+        let object = access.child_by_field_name("value");
+        let mut cursor = access.walk();
+        match access.kind() {
+            "attribute" => {
+                out.push('.');
+                out.push_str(last_segment(*access, src).unwrap_or_default());
+            }
+            "call" => out.push_str(&arguments_text(*access, src)),
+            _ => access
+                .children(&mut cursor)
+                .filter(|child| Some(*child) != object)
+                .for_each(|child| push_key(child, src, &mut out)),
+        }
+    }
+    out
+}
+
+/// The arguments of a call, or `(...)` when repeating them would not help.
+fn arguments_text(call: Node, src: &str) -> String {
+    const LONGEST: usize = 40;
+    let arguments = call
+        .child_by_field_name("arguments")
+        .map_or("()", |arguments| text(arguments, src));
+    let inner = arguments
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .unwrap_or(arguments)
+        .trim();
+    if inner.is_empty() {
+        "()".to_string()
+    } else if arguments.contains('\n') || inner.chars().count() > LONGEST {
+        "(...)".to_string()
+    } else {
+        format!("({inner})")
+    }
+}
+
+/// Appends part of a fixed key, such as `[`, `"foo"`, or `-1`.
+fn push_key(node: Node, src: &str, out: &mut String) {
+    match node.kind() {
+        "comment" | "line_continuation" => {}
+        "string" => {
+            if out.ends_with([',', '"', '\'']) {
+                out.push(' ');
+            }
+            let string = text(node, src);
+            out.push_str(if string.contains('\n') { "..." } else { string });
+        }
+        _ if node.child_count() == 0 => {
+            let token = text(node, src);
+            if out.ends_with(',') && !matches!(token, "]" | ")") {
+                out.push(' ');
+            }
+            out.push_str(token);
+        }
+        _ => {
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                push_key(child, src, out);
+            }
+        }
+    }
 }
 
 /// The attributes, method calls, and fixed keys applied to `reference`, from the
@@ -2711,7 +2768,7 @@ def public_function(value):
                 .find(|finding| finding.code == "API-002")
                 .unwrap()
                 .message,
-            "parameter `thing` is only queried once; loft its queried value to `use`"
+            "parameter `thing` is only used to get `thing.get_value()` for `use`; let the caller pass that value instead"
         );
 
         let many = findings(
@@ -2720,7 +2777,7 @@ def public_function(value):
         );
         assert_eq!(
             many.iter().find(|finding| finding.code == "API-002").unwrap().message,
-            "parameters `left` and `right` are only queried once; loft their queried values to `consume`"
+            "parameters `left` and `right` are only used to get `left.value()` and `right.value()` for `consume`; let the caller pass those values instead"
         );
 
         let unknown = findings("def run(thing):\n    return thing.get_value()\n", "app.py");
@@ -2730,7 +2787,7 @@ def public_function(value):
                 .find(|finding| finding.code == "API-002")
                 .unwrap()
                 .message,
-            "parameter `thing` is only queried once; loft its queried value into the caller"
+            "parameter `thing` is only used to get `thing.get_value()`; let the caller pass that value instead"
         );
     }
 
