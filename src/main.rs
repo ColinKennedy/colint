@@ -444,38 +444,50 @@ impl<'a> Linter<'a> {
                 continue;
             }
             let uses = references(body, name, self.src);
-            let [only] = uses.as_slice() else {
+            let Some(queries) = queries_of_one_value(&uses, self.src) else {
                 continue;
             };
-            let Some(query) = query_call(*only) else {
-                continue;
-            };
-            candidates.push((name.to_string(), lofting_target(query, body, self.src)));
+            let targets = queries
+                .iter()
+                .map(|query| lofting_target(*query, body, self.src))
+                .collect::<HashSet<_>>();
+            candidates.push(Loftable {
+                name,
+                target: match targets.len() {
+                    1 => targets.into_iter().next().flatten(),
+                    _ => None,
+                },
+                repeated: queries.len() > 1,
+            });
         }
         if candidates.is_empty() {
             return;
         }
         let names = candidates
             .iter()
-            .map(|(name, _)| format!("`{name}`"))
+            .map(|candidate| format!("`{}`", candidate.name))
             .collect::<Vec<_>>();
         let parameters = join_human(&names);
         let targets = candidates
             .iter()
-            .filter_map(|(_, target)| target.as_deref())
+            .map(|candidate| candidate.target.as_deref())
             .collect::<HashSet<_>>();
         let singular = candidates.len() == 1;
-        let destination =
-            if targets.len() == 1 && candidates.iter().all(|(_, target)| target.is_some()) {
-                format!("to `{}`", targets.into_iter().next().expect("one target"))
-            } else {
-                "into the caller".to_string()
-            };
+        let destination = match targets.into_iter().collect::<Vec<_>>().as_slice() {
+            [Some(target)] => format!("to `{target}`"),
+            _ => "into the caller".to_string(),
+        };
+        let repeated = candidates.iter().any(|candidate| candidate.repeated);
         let message = format!(
-            "{} {} {} only queried once; loft {} queried {} {}",
+            "{} {} {} only queried {}; loft {} queried {} {}",
             if singular { "parameter" } else { "parameters" },
             parameters,
             if singular { "is" } else { "are" },
+            match (repeated, singular) {
+                (false, _) => "once",
+                (true, true) => "for one value",
+                (true, false) => "for one value each",
+            },
             if singular { "its" } else { "their" },
             if singular { "value" } else { "values" },
             destination,
@@ -1375,17 +1387,213 @@ fn references<'t>(scope: Node<'t>, name: &str, src: &str) -> Vec<Node<'t>> {
     found
 }
 
-/// The `name.method(...)` call when `reference` is its receiver.
-fn query_call(reference: Node) -> Option<Node> {
-    let attribute = reference
-        .parent()
-        .filter(|parent| parent.kind() == "attribute")?;
-    if attribute.child_by_field_name("object") != Some(reference) {
-        return None;
+/// A parameter that a function only needs in order to look up one value.
+struct Loftable<'a> {
+    name: &'a str,
+    /// The function that consumes the value, when every use agrees on it.
+    target: Option<String>,
+    /// Whether the value is looked up more than once.
+    repeated: bool,
+}
+
+/// The value that each of `uses` looks up, when that is the same value.
+///
+/// Several uses must repeat one hard-coded lookup, such as `thing["foo"][-1]`.
+/// Calls do not count there because each one may return something else, but what
+/// they are called on does: `thing["foo"].upper()` only needs `thing["foo"]`.
+fn queries_of_one_value<'t>(uses: &[Node<'t>], src: &str) -> Option<Vec<Node<'t>>> {
+    let mut lookups = uses
+        .iter()
+        .map(|reference| fixed_accesses(*reference))
+        .collect::<Vec<_>>();
+    if lookups.len() > 1 {
+        for lookup in &mut lookups {
+            truncate_at_call(lookup, |calls| calls.first().copied());
+        }
     }
-    attribute.parent().filter(|call| {
-        call.kind() == "call" && call.child_by_field_name("function") == Some(attribute)
-    })
+    let expected = lookup_tokens(lookups.first()?, src);
+    lookups
+        .iter()
+        .map(|lookup| match lookup.as_slice() {
+            // A plain `thing.value` is not a query.
+            [only] if only.kind() == "attribute" => None,
+            _ if lookup_tokens(lookup, src) != expected => None,
+            _ => lookup.last().copied(),
+        })
+        .collect()
+}
+
+/// The attributes, method calls, and fixed keys applied to `reference`, from the
+/// inside out: `thing.value()`, `thing["foo"][-1]`, `thing.foo.bar`, `thing[1:]`.
+/// Stops at the first computed key.
+///
+/// A write or an action needs the object that it changes, so only the accesses
+/// that lead to that object count: `thing["foo"]` for `thing["foo"]["bar"] = 1`
+/// and for `thing["foo"].append(1)`, but nothing for `thing["foo"] = 1`.
+fn fixed_accesses(reference: Node) -> Vec<Node> {
+    let mut accesses = Vec::new();
+    let mut value = reference;
+    while let Some(access) = next_access(value) {
+        accesses.push(access);
+        value = access;
+    }
+    if is_write_target(value) {
+        accesses.pop();
+    } else if is_discarded_call(value) {
+        truncate_at_call(&mut accesses, |calls| calls.last().copied());
+    }
+    let computed = accesses
+        .iter()
+        .position(|access| access.kind() == "subscript" && !has_fixed_key(*access));
+    accesses.truncate(computed.unwrap_or(accesses.len()));
+    accesses
+}
+
+/// Whether `node` is a call that is a statement by itself, as in `thing.run()`
+/// and `await thing.run()`. It is made for its effect, not to get a value.
+fn is_discarded_call(node: Node) -> bool {
+    if node.kind() != "call" {
+        return false;
+    }
+    let mut statement = outer_parentheses(node).parent();
+    if let Some(awaited) = statement.filter(|parent| parent.kind() == "await") {
+        statement = outer_parentheses(awaited).parent();
+    }
+    statement.is_some_and(|parent| parent.kind() == "expression_statement")
+}
+
+/// Drops the chosen call, the method name it calls, and everything after it.
+fn truncate_at_call(accesses: &mut Vec<Node>, choose: fn(&[usize]) -> Option<usize>) {
+    let calls = accesses
+        .iter()
+        .enumerate()
+        .filter(|(_, access)| access.kind() == "call")
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    let Some(call) = choose(&calls) else {
+        return;
+    };
+    accesses.truncate(call);
+    if accesses
+        .last()
+        .is_some_and(|access| access.kind() == "attribute")
+    {
+        accesses.pop();
+    }
+}
+
+/// The tokens of a lookup without the object it starts from. They are the same
+/// for `thing["foo"]` and `thing[ 'foo' ]`.
+fn lookup_tokens(accesses: &[Node], src: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for access in accesses {
+        let object = access
+            .child_by_field_name("object")
+            .or_else(|| access.child_by_field_name("value"));
+        let mut cursor = access.walk();
+        for child in access.children(&mut cursor) {
+            if Some(child) != object {
+                push_tokens(child, src, &mut tokens);
+            }
+        }
+    }
+    tokens
+}
+
+fn push_tokens(node: Node, src: &str, tokens: &mut Vec<String>) {
+    match node.kind() {
+        "comment" | "line_continuation" | "string_end" => {}
+        // Keep the prefix, such as `b`, but not the style of the quotes.
+        "string_start" => {
+            let prefix = text(node, src).trim_end_matches(['"', '\'']);
+            tokens.push(format!("{}\"", prefix.to_ascii_lowercase()));
+        }
+        // Escape sequences are children, but the text around them is not.
+        "string_content" => tokens.push(text(node, src).to_string()),
+        _ if node.child_count() == 0 => tokens.push(text(node, src).to_string()),
+        _ => {
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                push_tokens(child, src, tokens);
+            }
+        }
+    }
+}
+
+/// The attribute, call, or subscript applied directly to `value`.
+fn next_access(value: Node) -> Option<Node> {
+    let value = outer_parentheses(value);
+    let parent = value.parent()?;
+    let is_applied_to = |field| parent.child_by_field_name(field) == Some(value);
+    let is_access = match parent.kind() {
+        "attribute" => is_applied_to("object"),
+        // `thing()` uses the whole object, but `thing.value()` queries it.
+        "call" => is_applied_to("function") && value.kind() != "identifier",
+        "subscript" => is_applied_to("value"),
+        _ => false,
+    };
+    is_access.then_some(parent)
+}
+
+fn outer_parentheses(mut node: Node) -> Node {
+    while let Some(parent) = node
+        .parent()
+        .filter(|parent| parent.kind() == "parenthesized_expression")
+    {
+        node = parent;
+    }
+    node
+}
+
+/// Whether a subscript only uses literal keys, so that the caller can use them too.
+/// Computed keys may depend on the function's own variables. A full slice, such
+/// as `thing[:]`, has no key because it still reads everything.
+fn has_fixed_key(subscript: Node) -> bool {
+    let mut cursor = subscript.walk();
+    let keys = subscript
+        .children_by_field_name("subscript", &mut cursor)
+        .filter(|key| key.is_named() && !is_extra(*key))
+        .collect::<Vec<_>>();
+    let is_full_slice = |key: &Node| key.kind() == "slice" && code_children(*key).is_empty();
+    !keys.iter().all(is_full_slice) && keys.into_iter().all(is_fixed_key)
+}
+
+fn is_fixed_key(node: Node) -> bool {
+    match node.kind() {
+        "integer" | "float" | "true" | "false" | "none" => true,
+        "string" => code_children(node)
+            .iter()
+            .all(|part| part.kind() != "interpolation"),
+        "concatenated_string"
+        | "parenthesized_expression"
+        | "slice"
+        | "tuple"
+        | "unary_operator" => code_children(node).into_iter().all(is_fixed_key),
+        _ => false,
+    }
+}
+
+/// Whether `node` is assigned to or deleted, alone or while unpacking.
+fn is_write_target(node: Node) -> bool {
+    let mut target = node;
+    while let Some(parent) = target.parent() {
+        match parent.kind() {
+            "as_pattern_target" | "delete_statement" => return true,
+            "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
+                return parent.child_by_field_name("left") == Some(target);
+            }
+            "expression_list"
+            | "list"
+            | "list_pattern"
+            | "list_splat_pattern"
+            | "parenthesized_expression"
+            | "pattern_list"
+            | "tuple"
+            | "tuple_pattern" => target = parent,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// The function that directly consumes a queried value, either as an
@@ -2515,7 +2723,7 @@ def public_function(value):
             "parameters `left` and `right` are only queried once; loft their queried values to `consume`"
         );
 
-        let unknown = findings("def run(thing):\n    thing.get_value()\n", "app.py");
+        let unknown = findings("def run(thing):\n    return thing.get_value()\n", "app.py");
         assert_eq!(
             unknown
                 .iter()
@@ -2530,18 +2738,18 @@ def public_function(value):
     fn api002_skips_private_definitions_by_default_and_can_be_enabled() {
         let source = r#"
 def public(thing):
-    thing.value()
+    return thing.value()
 
 def _private(thing):
-    thing.value()
+    return thing.value()
 
 class _PrivateClass:
     def public_method(self, thing):
-        thing.value()
+        return thing.value()
 
 class PublicClass:
     def _private_method(self, thing):
-        thing.value()
+        return thing.value()
 "#;
         let default_findings = findings(source, "app.py");
         assert_eq!(
