@@ -455,6 +455,11 @@ impl<'a> Linter<'a> {
                 .filter_map(|lookup| lookup.last())
                 .map(|query| lofting_target(*query, body, self.src))
                 .collect::<HashSet<_>>();
+            let is_mapping = parameter_annotation(parameter)
+                .is_some_and(|annotation| is_mapping(text(annotation, self.src)));
+            if is_mapping && is_view(&lookups[0], self.src) {
+                continue;
+            }
             candidates.push(Loftable {
                 name,
                 value: lookup_text(name, &lookups[0], self.src),
@@ -1581,6 +1586,34 @@ fn split_outside_brackets(text: &str, separator: char) -> Vec<&str> {
         depth == 0 && character == separator
     })
     .collect()
+}
+
+/// Whether an annotation is a dictionary, such as `dict[str, int]` or `Mapping`.
+fn is_mapping(annotation: &str) -> bool {
+    let annotation = annotation.trim().trim_matches(['"', '\'']);
+    let name = annotation
+        .split(['[', '|'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let name = name.rsplit('.').next().unwrap_or_default();
+    matches!(
+        name,
+        "Dict" | "dict" | "Mapping" | "MutableMapping" | "OrderedDict" | "defaultdict"
+    )
+}
+
+/// Whether a lookup starts by viewing a whole dictionary, such as `.items()`.
+fn is_view(accesses: &[Node], src: &str) -> bool {
+    let [attribute, call, ..] = accesses else {
+        return false;
+    };
+    attribute.kind() == "attribute"
+        && call.kind() == "call"
+        && matches!(
+            last_segment(*attribute, src),
+            Some("items" | "keys" | "values")
+        )
 }
 
 /// Identifier nodes that read `name`, excluding attribute names
