@@ -30,7 +30,7 @@ const RULES: &[Rule] = &[
     Rule::new("API-002", "loft-from-caller", Severity::Warning, "Take the value as a parameter when the rest of the object is not needed."),
     Rule::new("API-003", "redundant-type-hint", Severity::Error, "Remove the redundant local annotation; the locally defined callee already provides its return type."),
     Rule::new("API-004", "empty-string-return", Severity::Error, "Return None for a not-found result and include None in the return annotation."),
-    Rule::new("API-005", "assert-in-production", Severity::Error, "Raise an explicit exception instead of assert in non-test code."),
+    Rule::new("API-005", "assert-in-production", Severity::Error, "Instead of assert, raise a meaningful exception that fits the failure, such as ValueError, TypeError or RuntimeError, never AssertionError. Give it a message saying what was wrong."),
     Rule::new("API-006", "none-polymorphism", Severity::Warning, "Prefer a polymorphic truthiness check (`if value:`) for a Foo | None value."),
     Rule::new("API-007", "bare-reraise", Severity::Warning, "Do something before re-raising, such as logging the exception, or remove the except clause."),
     Rule::new("API-008", "silent-pass", Severity::Warning, "Explain why the exception is ignored with `# NOTE: reason`, or use `contextlib.suppress(...)`."),
@@ -2745,7 +2745,7 @@ mod tests {
             name: "assert-in-production".into(),
             severity: Severity::Error,
             message: "assert is used outside test code".into(),
-            recommendation: "Raise an explicit exception instead of assert in non-test code."
+            recommendation: "Instead of assert, raise a meaningful exception that fits the failure, such as ValueError, TypeError or RuntimeError, never AssertionError. Give it a message saying what was wrong."
                 .into(),
         };
         let rendered = format_human_finding(&finding);
@@ -2764,7 +2764,7 @@ mod tests {
             name: "assert-in-production".into(),
             severity: Severity::Error,
             message: "assert is used outside test code".into(),
-            recommendation: "Raise an explicit exception instead of assert in non-test code."
+            recommendation: "Instead of assert, raise a meaningful exception that fits the failure, such as ValueError, TypeError or RuntimeError, never AssertionError. Give it a message saying what was wrong."
                 .into(),
         };
         let without_header = format_human_output(&[finding], false);
