@@ -5,11 +5,6 @@ on:
   # GitHub also runs this for every pull request of a stack.
   pull_request:
     branches: [master]
-  workflow_dispatch:
-    inputs:
-      base:
-        description: Branch whose version this one must be newer than
-        default: master
 
 permissions:
   contents: read
@@ -30,7 +25,7 @@ jobs:
 
   version:
     name: Version bumped
-    if: github.event_name != 'push'
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -38,7 +33,7 @@ jobs:
           fetch-depth: 0
       - run: python3 scripts/version.py check "origin/$BASE"
         env:
-          BASE: ${{ github.base_ref || inputs.base }}
+          BASE: ${{ github.base_ref }}
 
   bump:
     name: Bump the version
@@ -48,18 +43,18 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
-      actions: write
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.head_ref }}
           fetch-depth: 0
+          # Runs for a commit pushed with the default token wait for approval.
+          token: ${{ secrets.VERSION_BUMP_TOKEN || github.token }}
       - shell: bash
         env:
           BASE: ${{ github.base_ref }}
           BRANCH: ${{ github.head_ref }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 scripts/version.py bump "origin/$BASE"
@@ -70,5 +65,3 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit --all --message "Bump the version"
           git push origin "HEAD:$BRANCH"
-          # A push made with this token starts no runs by itself.
-          gh workflow run ci.yml --ref "$BRANCH" --field base="$BASE"

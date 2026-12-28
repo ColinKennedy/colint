@@ -10,6 +10,9 @@ the branch it merges into.
 
 - CI raises the minor version by committing to the pull request branch. Run
   `git pull` before your next push.
+- GitHub holds the checks for that commit until you select **Approve workflows
+  to run** on the pull request. To skip this, add a `VERSION_BUMP_TOKEN` secret:
+  a fine-grained token for this repository with **Contents: Read and write**.
 - To release a patch or major version, set it yourself. CI keeps any newer
   version.
 - The **Version bumped** check fails if the version is not newer.
