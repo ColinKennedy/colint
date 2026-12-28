@@ -581,6 +581,707 @@ fn api002_permutations() {
     ]);
 }
 
+/// Accesses that read one value out of `thing`.
+const API002_READS: &[&str] = &[
+    // One key or index.
+    r#"thing["foo"]"#,
+    "thing['foo']",
+    r#"thing[b"foo"]"#,
+    r#"thing["foo" "bar"]"#,
+    "thing[0]",
+    "thing[-1]",
+    "thing[1.5]",
+    "thing[True]",
+    "thing[None]",
+    "thing[0, -1]",
+    "thing[(0, 1)]",
+    r#"thing [ "foo" ]"#,
+    "thing[\n        -1\n    ]",
+    // Hard-coded slices.
+    "thing[1:]",
+    "thing[:-1]",
+    "thing[1:3]",
+    "thing[::2]",
+    "thing[::-1]",
+    "thing[ 1 : ]",
+    "thing[:, 0]",
+    "thing.foo[1:]",
+    r#"thing["foo"][1:]"#,
+    r#"thing[1:][0]["foo"]"#,
+    // Nested keys and indices.
+    r#"thing["foo"]["bar"]"#,
+    r#"thing["foo"][-1]"#,
+    r#"thing[-1]["foo"]"#,
+    r#"thing[0][1]["foo"][-1]"#,
+    r#"(thing["foo"])["bar"]"#,
+    "thing[\"foo\"][\n        \"bar\"\n    ][\n        -1\n    ]",
+    // Nested attributes.
+    "thing.foo.bar",
+    "thing.foo.bar.fizz",
+    "thing . foo . bar",
+    // Method calls.
+    "thing.foo()",
+    "thing.foo(key)",
+    "thing.foo.bar()",
+    "thing.foo().bar",
+    "thing.foo().bar()",
+    // Mixtures.
+    r#"thing.foo["bar"]"#,
+    "thing.foo[-1]",
+    r#"thing["foo"].bar"#,
+    r#"thing["foo"]()"#,
+    r#"thing["foo"].bar()"#,
+    r#"thing.foo()["bar"]"#,
+    r#"thing.foo[0].bar()["fizz"][-1].buzz"#,
+];
+
+/// Accesses that do not single out one value the caller could pass instead.
+const API002_OTHER_USES: &[&str] = &[
+    // The whole object, or a plain attribute.
+    "thing",
+    "thing()",
+    "thing.foo",
+    "(thing.foo)",
+    // The key may only be known inside of the function.
+    "thing[key]",
+    "thing[-key]",
+    "thing[key.name]",
+    "thing[key()]",
+    "thing[key + 1]",
+    "thing[0, key]",
+    r#"thing[f"{key}"]"#,
+    r#"thing[key]["foo"]"#,
+    "thing[key].foo.bar()",
+    "thing.foo[key]",
+    "thing[key:]",
+    "thing[:key]",
+    "thing[1:key]",
+    "thing[::key]",
+    "thing[1:-key]",
+    "thing[:, key]",
+    "thing.foo[key:]",
+    // A full slice is still everything.
+    "thing[:]",
+    "thing[::]",
+    "thing[:, :]",
+    "thing.foo[:]",
+    // `thing` is the key, not the object.
+    "other[thing]",
+    r#"other["foo"][thing]"#,
+    "other.thing[0]",
+    // More than one use.
+    r#"thing["foo"], thing["bar"]"#,
+    r#"thing["foo"][thing["bar"]]"#,
+    r#"thing["foo"], thing"#,
+];
+
+/// Lookups that are written in an unusual way, and how a message names them.
+const API002_SPELLINGS: &[(&str, &str)] = &[
+    (r#"thing [ "foo" ]"#, r#"thing["foo"]"#),
+    ("thing[\n        -1\n    ]", "thing[-1]"),
+    ("thing[ 1 : ]", "thing[1:]"),
+    (r#"(thing["foo"])["bar"]"#, r#"thing["foo"]["bar"]"#),
+    (
+        "thing[\"foo\"][\n        \"bar\"\n    ][\n        -1\n    ]",
+        r#"thing["foo"]["bar"][-1]"#,
+    ),
+    ("thing . foo . bar", "thing.foo.bar"),
+];
+
+/// The message for `thing`, when it is only used to get `value`.
+fn api002_message(value: &str, consumer: Option<&str>) -> String {
+    let value = API002_SPELLINGS
+        .iter()
+        .find(|(spelling, _)| *spelling == value)
+        .map_or(value, |(_, name)| name);
+    let consumer = consumer.map_or(String::new(), |name| format!(" for `{name}`"));
+    format!(
+        "parameter `thing` is only used to get `{value}`{consumer}; let the caller pass that value instead"
+    )
+}
+
+/// Every way of writing `access`, with the message colint must report for it.
+fn api002_consumers(access: &str) -> Vec<(String, String)> {
+    let to_consume = Some("consume");
+    let to_caller = None;
+    [
+        ("def run(thing, key):\n    consume({})\n", to_consume),
+        ("def run(thing, key):\n    consume(({}))\n", to_consume),
+        ("def run(thing, key):\n    self.consume({})\n", to_consume),
+        (
+            "def run(thing, key):\n    consume(1, name={})\n",
+            to_consume,
+        ),
+        (
+            "def run(thing, key):\n    value = {}\n    consume(value)\n",
+            to_consume,
+        ),
+        (
+            "def run(thing, key):\n    value: int = {}\n    consume(name=value)\n",
+            to_consume,
+        ),
+        (
+            "async def run(thing: Thing, key: int = 0) -> None:\n    await consume({})\n",
+            to_consume,
+        ),
+        (
+            "class Runner:\n    def run(self, thing, key):\n        consume({})\n",
+            to_consume,
+        ),
+        ("def run(thing, key):\n    return {}\n", to_caller),
+        (
+            "def run(thing, key):\n    if {}:\n        work()\n",
+            to_caller,
+        ),
+        (
+            "def run(thing, key):\n    for item in ({}):\n        work(item)\n",
+            to_caller,
+        ),
+        (
+            "def run(thing, key):\n    return [item for item in ({})]\n",
+            to_caller,
+        ),
+        ("def run(thing, key):\n    return 1 + ({})\n", to_caller),
+    ]
+    .into_iter()
+    .map(|(template, consumer)| {
+        (
+            template.replace("{}", access),
+            api002_message(access, consumer),
+        )
+    })
+    .collect()
+}
+
+#[test]
+fn api002_reads_are_reported_in_every_position() {
+    let mut failures = Vec::new();
+    for access in API002_READS {
+        for (source, message) in api002_consumers(access) {
+            let case = case("API-002", "app.py", 1, &[]);
+            check_variant(&case, &source, &mut failures);
+            let messages = messages_of(&analyze_code(&case, &source, &Config::default(), false));
+            if messages != [message.as_str()] {
+                failures.push(format!("expected {message:?}, got {messages:?}\n{source}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn api002_other_uses_are_never_reported() {
+    let mut failures = Vec::new();
+    for access in API002_OTHER_USES {
+        for (source, _) in api002_consumers(access) {
+            // NOTE: These are only valid as arguments.
+            if access.contains(", ") && !source.contains("consume(thing") {
+                continue;
+            }
+            check_variant(&case("API-002", "app.py", 0, &[]), &source, &mut failures);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Statements that write to `{}` instead of reading it.
+const API002_WRITES: &[&str] = &[
+    "{} = 1",
+    "{}: int = 1",
+    "{} += 1",
+    "other = {} = 1",
+    "{}, other = work()",
+    "other, *{} = work()",
+    "(other, {}) = work()",
+    "[other, {}] = work()",
+    "del {}",
+    "del ({})",
+    "del other, {}",
+    "for {} in work():\n        pass",
+    "for other, {} in work():\n        pass",
+    "with work() as {}:\n        pass",
+    "with work() as (other, {}):\n        pass",
+    "work(other for {} in values)",
+];
+
+/// Places inside of `thing`, and how many findings writing to them gives.
+const API002_WRITE_TARGETS: &[(&str, Option<&str>)] = &[
+    // Only `thing`, or a plain attribute, holds what is written.
+    (r#"thing["foo"]"#, None),
+    ("thing[-1]", None),
+    ("thing[key]", None),
+    ("thing[1:]", None),
+    (r#"thing[key]["foo"]"#, None),
+    ("thing.foo", None),
+    ("thing.foo.bar", None),
+    (r#"thing.foo["bar"]"#, None),
+    ("thing.foo[key]", None),
+    // The caller could pass the part that is written to.
+    (r#"thing["foo"]["bar"]"#, Some(r#"thing["foo"]"#)),
+    (r#"thing["foo"][key]"#, Some(r#"thing["foo"]"#)),
+    (r#"thing["foo"][key]["bar"]"#, Some(r#"thing["foo"]"#)),
+    (r#"thing["foo"][1:]"#, Some(r#"thing["foo"]"#)),
+    (r#"thing["foo"].bar"#, Some(r#"thing["foo"]"#)),
+    ("thing[-1].foo", Some("thing[-1]")),
+    ("thing.foo.bar.fizz", Some("thing.foo.bar")),
+    (r#"thing.foo()["bar"]"#, Some("thing.foo()")),
+    ("thing.foo().bar", Some("thing.foo()")),
+];
+
+/// Calls, and how many findings they give when their result is discarded.
+const API002_ACTIONS: &[(&str, Option<&str>)] = &[
+    // Acts on `thing`, or on a plain attribute.
+    ("thing()", None),
+    (r#"thing.set_foo("bar")"#, None),
+    ("thing.set_foo(key)", None),
+    ("thing . set_foo ( 1 )", None),
+    ("thing.set_foo(\n        1,\n    )", None),
+    ("thing.append(1)", None),
+    ("thing.foo.append(1)", None),
+    ("thing[key].append(1)", None),
+    ("thing.foo[key].append(1)", None),
+    // The caller could pass the part that is acted on.
+    (r#"thing["foo"]()"#, Some(r#"thing["foo"]"#)),
+    (r#"thing["foo"].append(1)"#, Some(r#"thing["foo"]"#)),
+    (r#"(thing["foo"]).append(1)"#, Some(r#"thing["foo"]"#)),
+    (r#"thing["foo"][key].append(1)"#, Some(r#"thing["foo"]"#)),
+    ("thing[-1].set_foo(1)", Some("thing[-1]")),
+    ("thing[1:].sort()", Some("thing[1:]")),
+    ("thing.foo.bar.append(1)", Some("thing.foo.bar")),
+    ("thing.foo().append(1)", Some("thing.foo()")),
+];
+
+/// Places where the result of the call `{}` is discarded.
+const API002_ACTION_BODIES: &[&str] = &[
+    "def run(thing, key):\n    {}\n",
+    "def run(thing, key):\n    ({})\n",
+    "def run(thing, key):\n    work()\n    {}\n    return key\n",
+    "def run(thing, key):\n    if key:\n        {}\n",
+    "def run(thing, key):\n    with work():\n        {}\n",
+    "async def run(thing, key):\n    await {}\n",
+    "async def run(thing, key):\n    await ({})\n",
+    "class Runner:\n    def run(self, thing, key):\n        {}\n",
+];
+
+/// Checks that `source` is reported for `value`, or not at all without one.
+fn check_api002_value(source: &str, value: Option<&str>, failures: &mut Vec<String>) {
+    let case = case("API-002", "app.py", usize::from(value.is_some()), &[]);
+    check_variant(&case, source, failures);
+    let messages = messages_of(&analyze_code(&case, source, &Config::default(), false));
+    let expected = value.map(|value| api002_message(value, None));
+    if messages != Vec::from_iter(expected) {
+        failures.push(format!("got {messages:?}\n{source}"));
+    }
+}
+
+#[test]
+fn api002_writes_only_need_the_part_that_they_change() {
+    let mut failures = Vec::new();
+    for statement in API002_WRITES {
+        for (target, value) in API002_WRITE_TARGETS {
+            let source = format!(
+                "def run(thing, key):\n    {}\n",
+                statement.replace("{}", target)
+            );
+            check_api002_value(&source, *value, &mut failures);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn api002_actions_only_need_the_part_that_they_act_on() {
+    let mut failures = Vec::new();
+    for body in API002_ACTION_BODIES {
+        for (action, value) in API002_ACTIONS {
+            check_api002_value(&body.replace("{}", action), *value, &mut failures);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn api002_repeated_writes_and_actions() {
+    let mut failures = Vec::new();
+    for (first, second, expected) in [
+        // Everything happens inside of one hard-coded value.
+        (r#"thing["foo"]["a"] = 1"#, r#"thing["foo"]["b"] = 2"#, 1),
+        (r#"thing["foo"].append(1)"#, r#"thing["foo"].append(2)"#, 1),
+        (r#"thing["foo"]["a"] = 1"#, r#"thing["foo"].append(2)"#, 1),
+        (r#"thing["foo"][key] = 1"#, r#"consume(thing["foo"])"#, 1),
+        // These need `thing` itself.
+        ("thing.append(1)", "thing.append(2)", 0),
+        ("thing.set_foo(1)", "thing.set_bar(2)", 0),
+        (r#"thing["foo"] = 1"#, r#"thing["foo"] = 2"#, 0),
+        (r#"thing["foo"] = 1"#, r#"consume(thing["foo"])"#, 0),
+        (r#"thing["foo"]["a"] = 1"#, r#"thing["foo"] = 2"#, 0),
+        (r#"thing["foo"]["a"] = 1"#, r#"thing["bar"]["a"] = 2"#, 0),
+        (r#"thing["foo"].append(1)"#, r#"thing["bar"].append(1)"#, 0),
+        (r#"thing["foo"].append(1)"#, "thing.append(1)", 0),
+    ] {
+        for (first, second) in [(first, second), (second, first)] {
+            let source = format!("def run(thing, key):\n    {first}\n    {second}\n");
+            let case = case("API-002", "app.py", expected, &[]);
+            check_variant(&case, &source, &mut failures);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn api002_private_definitions_may_write_and_act() {
+    let checked = Config {
+        api002_skip_private_definitions: false,
+        ..Config::default()
+    };
+    let writes = API002_WRITES.iter().flat_map(|statement| {
+        API002_WRITE_TARGETS.iter().map(|(target, value)| {
+            (
+                statement.replace("{}", target),
+                usize::from(value.is_some()),
+            )
+        })
+    });
+    let actions = API002_ACTIONS
+        .iter()
+        .map(|(action, value)| (action.to_string(), usize::from(value.is_some())));
+    for (statement, expected) in writes.chain(actions) {
+        for template in [
+            "def _run(thing, key):\n    {}\n",
+            "class Public:\n    def _run(self, thing, key):\n        {}\n",
+            "class _Private:\n    def run(self, thing, key):\n        {}\n",
+        ] {
+            let source = template.replace("{}", &statement);
+            let case = case("API-002", "app.py", 0, &[]);
+            for strict in [false, true] {
+                let got = analyze_code(&case, &source, &Config::default(), strict);
+                assert!(got.is_empty(), "{}\n{source}", describe(&got));
+            }
+            let got = analyze_code(&case, &source, &checked, false);
+            assert_eq!(expected, got.len(), "{source}");
+        }
+    }
+}
+
+/// Functions that use `thing` twice, as `{0}` and `{1}`, and where the value
+/// belongs when both uses are the same.
+const API002_TWO_USES: &[(&str, Option<&str>)] = &[
+    (
+        "def run(thing, key):\n    consume({0}, {1})\n",
+        Some("consume"),
+    ),
+    (
+        "def run(thing, key):\n    consume({0})\n    consume({1})\n",
+        Some("consume"),
+    ),
+    (
+        "def run(thing, key):\n    first = {0}\n    second = {1}\n    consume(first, second)\n",
+        Some("consume"),
+    ),
+    (
+        "def run(thing, key):\n    if {0}:\n        return {1}\n    return None\n",
+        None,
+    ),
+    (
+        "def run(thing, key):\n    return {0} if key else {1}\n",
+        None,
+    ),
+    (
+        "def run(thing, key):\n    for item in ({0}):\n        consume(item, {1})\n",
+        None,
+    ),
+    (
+        "def run(thing, key):\n    def inner():\n        return {0}\n\n    return inner, {1}\n",
+        None,
+    ),
+    ("def run(thing, key):\n    other[{0}] = {1}\n", None),
+    (
+        "class Runner:\n    def run(self, thing, key):\n        self.consume({0}, name={1})\n",
+        Some("consume"),
+    ),
+];
+
+#[test]
+fn api002_uses_of_different_values_are_never_reported() {
+    let mut failures = Vec::new();
+    let mut check = |template: &str, first: &str, second: &str| {
+        let source = template.replace("{0}", first).replace("{1}", second);
+        let got = analyze_code(
+            &case("API-002", "app.py", 0, &[]),
+            &source,
+            &Config::default(),
+            false,
+        );
+        if !got.is_empty() {
+            failures.push(format!("{}\n{source}", describe(&got)));
+        }
+    };
+    for (template, _) in API002_TWO_USES {
+        for access in API002_READS {
+            for other in [
+                r#"thing["other"]"#,
+                "thing[-2]",
+                "thing[2:]",
+                "thing[key]",
+                r#"thing["foo"]["other"]"#,
+                "thing.other",
+                "thing.other()",
+                "thing",
+            ] {
+                check(template, access, other);
+                check(template, other, access);
+            }
+        }
+    }
+    for access in API002_READS {
+        for write in API002_WRITES {
+            let template = format!(
+                "def run(thing, key):\n    consume({{0}})\n    {}\n",
+                write.replace("{}", "{1}")
+            );
+            check(&template, access, r#"thing["other"]"#);
+            // Reading and writing the same place needs the object too.
+            if !access.contains("()") && !access.contains("(key)") {
+                check(&template, access, access);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Pairs of uses that both read the same hard-coded value.
+const API002_SAME_VALUE: &[(&str, &str)] = &[
+    // Different spellings of one lookup.
+    (r#"thing["foo"]"#, "thing['foo']"),
+    (r#"thing["foo"]"#, r#"thing [ "foo" ]"#),
+    (r#"thing["foo"]"#, r#"thing["""foo"""]"#),
+    (r#"thing["foo"]"#, r#"(thing["foo"])"#),
+    (r#"thing[b"foo"]"#, "thing[B'foo']"),
+    (r#"thing["foo"]["bar"]"#, r#"(thing["foo"])["bar"]"#),
+    (
+        r#"thing["foo"][-1]"#,
+        "thing[\n        'foo'\n    ][\n        - 1\n    ]",
+    ),
+    ("thing[1:]", "thing[ 1 : ]"),
+    ("thing.foo.bar", "thing . foo . bar"),
+    // One value that is then used in different ways.
+    (r#"thing["foo"]"#, r#"thing["foo"][key]"#),
+    (r#"thing["foo"][key]"#, r#"thing["foo"][-key]"#),
+    (r#"thing["foo"]"#, r#"thing["foo"].upper()"#),
+    (r#"thing["foo"].upper()"#, r#"thing["foo"].lower(key)"#),
+    (r#"thing["foo"]()"#, r#"thing["foo"](key)["bar"]"#),
+    ("thing.foo.bar.upper()", "thing.foo.bar"),
+];
+
+/// Pairs of uses that need `thing`, however similar they look.
+const API002_DIFFERENT_VALUES: &[(&str, &str)] = &[
+    (r#"thing["0"]"#, "thing[0]"),
+    (r#"thing["foo"]"#, r#"thing[b"foo"]"#),
+    (r#"thing["\n"]"#, r#"thing[r"\n"]"#),
+    (r#"thing["a\n"]"#, r#"thing["b\n"]"#),
+    (r#"thing["foo"]"#, r#"thing["Foo"]"#),
+    (r#"thing[""]"#, r#"thing[" "]"#),
+    ("thing[1]", "thing[-1]"),
+    ("thing[0]", "thing[0,]"),
+    ("thing[1:]", "thing[:1]"),
+    ("thing[1:2]", "thing[1::2]"),
+    (r#"thing["foo"]["bar"]"#, r#"thing["foo"]"#),
+    (r#"thing["foo"]["bar"]"#, r#"thing["foo"]["fizz"]"#),
+    (r#"thing["foo"]["bar"]"#, r#"thing["bar"]["foo"]"#),
+    (r#"thing["foo"]["bar"]"#, r#"thing["foo"].bar"#),
+    ("thing.foo.bar", "thing.foo.fizz"),
+    // Each call may return something else.
+    ("thing.foo()", "thing.foo()"),
+    ("thing.foo(1)", "thing.foo(1)"),
+    ("thing.foo.bar()", "thing.foo.bar()"),
+    (r#"thing.foo()["bar"]"#, r#"thing.foo()["bar"]"#),
+    // The same use, but not of a hard-coded value.
+    ("thing", "thing"),
+    ("thing.foo", "thing.foo"),
+    ("thing[key]", "thing[key]"),
+    ("thing[key:]", "thing[key:]"),
+    ("thing[:]", "thing[:]"),
+];
+
+#[test]
+fn api002_repeating_one_lookup_is_reported() {
+    let mut failures = Vec::new();
+    for (template, consumer) in API002_TWO_USES {
+        for access in API002_READS {
+            // NOTE: Repeated calls are covered by `API002_DIFFERENT_VALUES`.
+            if access.contains("()") || access.contains("(key)") {
+                continue;
+            }
+            let source = template.replace("{0}", access).replace("{1}", access);
+            let case = case("API-002", "app.py", 1, &[]);
+            check_variant(&case, &source, &mut failures);
+            let messages = messages_of(&analyze_code(&case, &source, &Config::default(), false));
+            if messages != [api002_message(access, *consumer)] {
+                failures.push(format!("got {messages:?}\n{source}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn api002_repeated_lookups_are_compared_by_value() {
+    let mut failures = Vec::new();
+    for (pairs, expected) in [(API002_SAME_VALUE, 1), (API002_DIFFERENT_VALUES, 0)] {
+        for (left, right) in pairs {
+            for (first, second) in [(left, right), (right, left)] {
+                for (template, _) in API002_TWO_USES {
+                    let source = template.replace("{0}", first).replace("{1}", second);
+                    let case = case("API-002", "app.py", expected, &[]);
+                    check_variant(&case, &source, &mut failures);
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn api002_messages_name_the_value() {
+    let one = |parameter: &str, value: &str| {
+        format!("parameter {parameter} is only used to get {value}; let the caller pass that value instead")
+    };
+    let two = |values: &str| {
+        format!("parameters `left` and `right` are only used to get {values}; let the caller pass those values instead")
+    };
+    for (source, message) in [
+        // Repeated lookups.
+        (
+            "def run(rows):\n    first(rows[1:])\n    second(rows[1:])\n    third(rows[1:])\n",
+            one("`rows`", "`rows[1:]`"),
+        ),
+        (
+            "def run(rows):\n    use(rows[1:])\n    use(rows[1:])\n    use(rows[1:])\n",
+            one("`rows`", "`rows[1:]` for `use`"),
+        ),
+        (
+            "def run(config):\n    config['paths'].append(1)\n    config[\"paths\"][\"cache\"] = 2\n",
+            one("`config`", "`config['paths']`"),
+        ),
+        // Several parameters.
+        (
+            "def run(left, right):\n    use(left[0], left[0], right[0], right[0])\n",
+            two("`left[0]` and `right[0]` for `use`"),
+        ),
+        (
+            "def run(left, right):\n    use(left[0], right[\"a\"].b, right[\"a\"].b)\n",
+            two("`left[0]` and `right[\"a\"].b` for `use`"),
+        ),
+        (
+            "def run(left, right):\n    first(left[0])\n    second(right[0])\n",
+            two("`left[0]` and `right[0]`"),
+        ),
+        // Deeply nested lookups.
+        (
+            "def run(app):\n    return app.state[\"users\"][0].profile().settings[\"theme\"][-1]\n",
+            one("`app`", "`app.state[\"users\"][0].profile().settings[\"theme\"][-1]`"),
+        ),
+        (
+            "def run(app, name):\n    return app.state[\"users\"][0][name].theme\n",
+            one("`app`", "`app.state[\"users\"][0]`"),
+        ),
+        // Arguments are kept while they are short.
+        (
+            "def run(thing):\n    use(thing.get( \"name\",  None ))\n",
+            one("`thing`", "`thing.get(\"name\",  None)` for `use`"),
+        ),
+        (
+            "def run(thing):\n    use(thing.get(\n        \"name\",\n    ))\n",
+            one("`thing`", "`thing.get(...)` for `use`"),
+        ),
+        (
+            "def run(thing):\n    use(thing.get(\"a name that is far too long to repeat\", None).name)\n",
+            one("`thing`", "`thing.get(...).name` for `use`"),
+        ),
+        (
+            "def run(thing):\n    use(thing.get(  # Nothing else.\n    ))\n",
+            one("`thing`", "`thing.get(...)` for `use`"),
+        ),
+        // Keys stay on one line.
+        (
+            "def run(thing):\n    use(thing[0,1][\"a\"   'b'][  # Last.\n        - 1\n    ])\n",
+            one("`thing`", "`thing[0, 1][\"a\" 'b'][-1]` for `use`"),
+        ),
+        (
+            "def run(thing):\n    use(thing[\"\"\"a\nb\"\"\"])\n",
+            one("`thing`", "`thing[...]` for `use`"),
+        ),
+    ] {
+        let findings = analyze(Path::new("app.py"), source, &Config::default(), false);
+        let messages = findings
+            .iter()
+            .filter(|finding| finding.code == "API-002")
+            .map(|finding| finding.message.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(vec![message], messages, "{source}");
+    }
+}
+
+#[test]
+fn api002_reports_the_fixed_part_of_a_partly_computed_access() {
+    let mut failures = Vec::new();
+    for (access, value) in [
+        (r#"thing["foo"][key]"#, r#"thing["foo"]"#),
+        (r#"thing["foo"][key:]"#, r#"thing["foo"]"#),
+        (r#"thing["foo"][:]"#, r#"thing["foo"]"#),
+        ("thing[1:][key]", "thing[1:]"),
+        ("thing.foo.bar[key]", "thing.foo.bar"),
+        ("thing.foo()[key]", "thing.foo()"),
+        (r#"thing["foo"][key]["bar"]"#, r#"thing["foo"]"#),
+    ] {
+        let source = format!("def run(thing, key):\n    consume({access})\n");
+        let case = case("API-002", "app.py", 1, &[]);
+        check_variant(&case, &source, &mut failures);
+        // `consume` receives something else than the value to loft.
+        assert_eq!(
+            vec![api002_message(value, None)],
+            messages_of(&analyze_code(&case, &source, &Config::default(), false)),
+            "{source}"
+        );
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn api002_private_definitions_may_look_up_values() {
+    let checked = Config {
+        api002_skip_private_definitions: false,
+        ..Config::default()
+    };
+    let mut failures = Vec::new();
+    let example = r#"foo.do_something()["crazy"]["here"]"#.replace("foo", "thing");
+    for access in API002_READS.iter().copied().chain([example.as_str()]) {
+        for template in [
+            "def _get_something(thing, key):\n    return {}\n",
+            "async def _get_something(thing, key):\n    return {}\n",
+            "def __get_something(thing, key):\n    return {}\n",
+            "class Public:\n    def _get(self, thing, key):\n        return {}\n",
+            "class _Private:\n    def get(self, thing, key):\n        return {}\n",
+        ] {
+            let source = template.replace("{}", access);
+            let case = case("API-002", "app.py", 0, &[]);
+            check_variant(&case, &source, &mut failures);
+            // The same code is reported once private definitions are checked.
+            assert_eq!(
+                1,
+                analyze_code(&case, &source, &checked, false).len(),
+                "{source}"
+            );
+            // `--strict` turns rules on, but does not change their settings.
+            assert!(
+                analyze_code(&case, &source, &Config::default(), true).is_empty(),
+                "{source}"
+            );
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn api002_targets_survive_layout() {
     for source in [
@@ -591,11 +1292,11 @@ fn api002_targets_survive_layout() {
     ] {
         let findings = analyze(Path::new("app.py"), source, &Config::default(), false);
         assert_eq!(
-            vec!["parameter `thing` is only queried once; loft its queried value to `consume`"],
+            vec![api002_message("thing.value()", Some("consume"))],
             findings
                 .iter()
                 .filter(|f| f.code == "API-002")
-                .map(|f| f.message.as_str())
+                .map(|f| f.message.clone())
                 .collect::<Vec<_>>(),
             "{source}"
         );
