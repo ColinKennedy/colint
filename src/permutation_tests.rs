@@ -829,6 +829,47 @@ fn api002_messages_name_the_value() {
 }
 
 #[test]
+fn api002_messages_advise_from_type_hints() {
+    for (name, message) in [
+        (
+            "hinted_list_index",
+            "pass `rows[0]` to `run` instead of `rows`, so that it takes `str` instead of `list[str]`",
+        ),
+        ("hinted_list_slice", "pass `rows[1:]` to `run` instead of `rows`"),
+        (
+            "hinted_tuple_index",
+            "pass `pair[-1]` to `run` instead of `pair`, so that it takes `int` instead of `tuple[str, int]`",
+        ),
+        (
+            "hinted_nested_keys",
+            "pass `config[\"a\"][\"b\"]` to `run` instead of `config`, so that it takes `Path` instead of `dict[str, dict[str, Path]]`",
+        ),
+        (
+            "hinted_dictionary_items",
+            "pass `prices.items()` to `run` instead of `prices`, so that it takes `collections.abc.Iterable[tuple[str, int]]` instead of `dict[str, int]`",
+        ),
+        (
+            "hinted_dictionary_keys",
+            "pass `prices.keys()` to `run` instead of `prices`, so that it takes `collections.abc.Iterable[str]` instead of `Mapping[str, int]`",
+        ),
+        (
+            "hinted_dictionary_size",
+            "pass `prices.values()` to `run` instead of `prices`, so that it takes `collections.abc.Collection[int]` instead of `dict[str, int]`",
+        ),
+        (
+            "hinted_path_stem",
+            "pass `path.stem` to `run` instead of `path`, so that it takes `str` instead of `Path`",
+        ),
+        (
+            "hinted_two_parameters",
+            "pass `rows[0]` to `run` instead of `rows`, so that it takes `str` instead of `list[str]`; pass `path.parent` to `run` instead of `path`",
+        ),
+    ] {
+        check_api002_file(name, message);
+    }
+}
+
+#[test]
 fn api002_messages_name_the_values_of_several_parameters() {
     for (name, values) in [
         (
