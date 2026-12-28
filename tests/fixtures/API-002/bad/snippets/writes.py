@@ -1,0 +1,10 @@
+# Each place that is written to is beside the part that the caller could pass.
+(thing["foo"]["bar"], thing["foo"])
+(thing["foo"][key], thing["foo"])
+(thing["foo"][key]["bar"], thing["foo"])
+(thing["foo"][1:], thing["foo"])
+(thing["foo"].bar, thing["foo"])
+(thing[-1].foo, thing[-1])
+(thing.foo.bar.fizz, thing.foo.bar)
+(thing.foo()["bar"], thing.foo())
+(thing.foo().bar, thing.foo())

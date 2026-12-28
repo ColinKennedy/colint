@@ -2,16 +2,10 @@
 //! true: colint must report the rule for each "Before" snippet and nothing at
 //! all for each "After" snippet.
 
+use super::fixtures::read;
 use super::*;
 
 const PAGE_URL: &str = "https://github.com/ColinKennedy/colint/blob/master/docs/rules";
-
-fn read(path: &str) -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
-    fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
-        .replace("\r\n", "\n")
-}
 
 fn page(rule: &Rule) -> String {
     read(&format!("docs/rules/{}.md", rule.code))

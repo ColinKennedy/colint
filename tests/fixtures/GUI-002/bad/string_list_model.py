@@ -1,0 +1,1 @@
+model = QStringListModel(["a", "b"])

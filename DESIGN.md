@@ -39,6 +39,12 @@ with a before and after snippet, followed by the justification and the details.
 `src/documentation_tests.rs` enforces this and runs colint on the snippets: each
 "before" must report only its own rule, and each "after" must report nothing.
 
+## Tests
+
+Python that the tests analyze lives in `tests/fixtures`, not in Rust strings.
+Its [README](tests/fixtures/README.md) explains the folders, which are named after
+the outcome to expect.
+
 ## Configuration and strict mode
 
 Settings are read from `.colint.toml` or from `[tool.colint]` in `pyproject.toml`, following ruff's layout. Both formats accept `kebab-case` and `snake_case` names at the top level and under `lint`. Specifying both spellings of the same setting in one file is an error. The older `[rules]` table remains supported.

@@ -2547,10 +2547,13 @@ fn imported_aliases(statement: Node, src: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod documentation_tests;
 #[cfg(test)]
+mod fixtures;
+#[cfg(test)]
 mod permutation_tests;
 
 #[cfg(test)]
 mod tests {
+    use super::fixtures::fixture;
     use super::*;
 
     fn findings(source: &str, path: &str) -> Vec<Finding> {
@@ -2566,7 +2569,7 @@ mod tests {
 
     #[test]
     fn local_return_annotation_is_found() {
-        let src = "def value() -> list[str]:\n    return []\n";
+        let src = &fixture("API-003/good/annotated_function");
         let mut parser = TsParser::new();
         parser
             .set_language(&tree_sitter_python::LANGUAGE.into())
@@ -2622,19 +2625,7 @@ mod tests {
 
     #[test]
     fn reports_core_rules_and_honors_line_suppressions() {
-        let source = r#"
-def source() -> str:
-    return "ok"
-
-def consumer():
-    value: str = source()
-    import os
-    assert value
-    return ""
-
-def ignored():
-    import sys  # colint: ignore[STY-001]
-"#;
+        let source = &fixture("several_rules/bad/one_import_is_suppressed");
         let codes = codes(source, "production.py");
         assert!(codes.contains(&"STY-001".to_string()));
         assert!(codes.contains(&"API-003".to_string()));
@@ -2645,10 +2636,7 @@ def ignored():
 
     #[test]
     fn pytest_literals_belong_on_the_left() {
-        let codes = codes(
-            "def test_value():\n    assert actual == [\"expected\"]\n",
-            "test_value.py",
-        );
+        let codes = codes(&fixture("STY-002/bad/list"), "test_value.py");
         assert!(codes.contains(&"STY-002".to_string()));
     }
 
@@ -2661,73 +2649,25 @@ def ignored():
         };
         let normal = analyze(
             Path::new("production.py"),
-            "assert active\n",
+            &fixture("API-005/bad/bare_assert"),
             &config,
             false,
         );
-        let strict = analyze(Path::new("production.py"), "assert active\n", &config, true);
+        let strict = analyze(
+            Path::new("production.py"),
+            &fixture("API-005/bad/bare_assert"),
+            &config,
+            true,
+        );
         assert!(normal.is_empty());
         assert!(strict.iter().any(|finding| finding.code == "API-005"));
     }
 
     #[test]
     fn predicate_guard_is_reported() {
-        assert!(codes(
-            "def run(value):\n    if not value:\n        return\n    work()\n",
-            "app.py"
-        )
-        .contains(&"API-001".to_string()));
-    }
-
-    #[test]
-    fn predicate_guard_skips_private_definitions_by_default() {
-        let source = r#"
-class _PrivateClass:
-    def public_method(self, value):
-        if not value:
-            return
-        work()
-
-class PublicClass:
-    def _protected_method(self, value):
-        if not value:
-            return
-        work()
-
-    def __private_method(self, value):
-        if not value:
-            return
-        work()
-
-    def public_method(self, value):
-        if not value:
-            return
-        work()
-
-def _private_function(value):
-    if not value:
-        return
-    work()
-
-def public_function(value):
-    if not value:
-        return
-    work()
-"#;
-        let lines = |config: &Config| {
-            analyze(Path::new("app.py"), source, config, false)
-                .iter()
-                .filter(|finding| finding.code == "API-001")
-                .map(|finding| finding.line)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(vec![20, 30], lines(&Config::default()));
-
-        let config = Config {
-            api001_skip_private_definitions: false,
-            ..Config::default()
-        };
-        assert_eq!(vec![4, 10, 15, 20, 25, 30], lines(&config));
+        assert!(
+            codes(&fixture("API-001/bad/guard_clause"), "app.py").contains(&"API-001".to_string())
+        );
     }
 
     #[test]
@@ -2736,33 +2676,29 @@ def public_function(value):
             api001_skip_private_definitions: false,
             ..Config::default()
         };
-        for name in ["_validate_thing", "validate_thing"] {
-            let source = format!(
-                "def {name}():\n    if _SOMETHING:\n        raise EnvironmentError(\"Something is wrong!\")\n\n\ndef foo():\n    {name}()\n    more.lines()\n"
-            );
+        for name in ["validator", "private_validator"] {
+            let source = fixture(&format!("API-001/good/{name}"));
             for config in [&Config::default(), &config] {
-                assert!(analyze(Path::new("app.py"), &source, config, false)
-                    .iter()
-                    .all(|finding| finding.code != "API-001"));
+                assert!(
+                    analyze(Path::new("app.py"), &source, config, false)
+                        .iter()
+                        .all(|finding| finding.code != "API-001"),
+                    "{name}"
+                );
             }
         }
     }
 
     #[test]
     fn lofting_single_query_is_reported() {
-        assert!(codes(
-            "def run(thing):\n    value = thing.get_value()\n    use(value)\n",
-            "app.py"
-        )
-        .contains(&"API-002".to_string()));
+        assert!(
+            codes(&fixture("API-002/bad/through_local"), "app.py").contains(&"API-002".to_string())
+        );
     }
 
     #[test]
     fn lofting_messages_name_parameters_and_inferred_targets() {
-        let one = findings(
-            "def run(thing):\n    value = thing.get_value()\n    use(value)\n",
-            "app.py",
-        );
+        let one = findings(&fixture("API-002/bad/through_local"), "app.py");
         assert_eq!(
             one.iter()
                 .find(|finding| finding.code == "API-002")
@@ -2771,16 +2707,13 @@ def public_function(value):
             "parameter `thing` is only used to get `thing.get_value()` for `use`; let the caller pass that value instead"
         );
 
-        let many = findings(
-            "def run(left, right):\n    consume(left.value(), right.value())\n",
-            "app.py",
-        );
+        let many = findings(&fixture("API-002/bad/two_parameters"), "app.py");
         assert_eq!(
             many.iter().find(|finding| finding.code == "API-002").unwrap().message,
             "parameters `left` and `right` are only used to get `left.value()` and `right.value()` for `consume`; let the caller pass those values instead"
         );
 
-        let unknown = findings("def run(thing):\n    return thing.get_value()\n", "app.py");
+        let unknown = findings(&fixture("API-002/bad/returned"), "app.py");
         assert_eq!(
             unknown
                 .iter()
@@ -2792,145 +2725,92 @@ def public_function(value):
     }
 
     #[test]
-    fn api002_skips_private_definitions_by_default_and_can_be_enabled() {
-        let source = r#"
-def public(thing):
-    return thing.value()
-
-def _private(thing):
-    return thing.value()
-
-class _PrivateClass:
-    def public_method(self, thing):
-        return thing.value()
-
-class PublicClass:
-    def _private_method(self, thing):
-        return thing.value()
-"#;
-        let default_findings = findings(source, "app.py");
-        assert_eq!(
-            default_findings
-                .iter()
-                .filter(|finding| finding.code == "API-002")
-                .count(),
-            1
-        );
-
-        let config = Config {
-            api002_skip_private_definitions: false,
-            ..Config::default()
-        };
-        assert_eq!(
-            analyze(Path::new("app.py"), source, &config, false)
-                .iter()
-                .filter(|finding| finding.code == "API-002")
-                .count(),
-            4
-        );
-        assert!(Config::default().api002_skip_private_definitions);
-    }
-
-    #[test]
     fn nested_import_requires_note_but_accepts_multiline_note() {
-        let bad = codes("def run():\n    import os\n", "app.py");
-        let good = codes("def run():\n    # NOTE: platform-dependent import\n    # kept local to avoid startup cost\n    import os\n", "app.py");
+        let bad = codes(&fixture("STY-001/bad/import_statement"), "app.py");
+        let good = codes(&fixture("STY-001/good/multiline_note"), "app.py");
         assert!(bad.contains(&"STY-001".to_string()));
         assert!(!good.contains(&"STY-001".to_string()));
     }
 
     #[test]
     fn nested_import_notes_cover_groups_and_multiline_import_styles() {
-        let fixture = include_str!("../imports_example.py");
-        assert!(!codes(fixture, "imports_example.py").contains(&"STY-001".to_string()));
+        let example = include_str!("../imports_example.py");
+        assert!(!codes(example, "imports_example.py").contains(&"STY-001".to_string()));
 
-        let source = r#"
-def run():
-    # NOTE: optional dependencies stay local.
-    from package import (
-        alpha,
-        beta,
-    )
-
-    from other_package import gamma, \\
-        delta
-"#;
+        let source = &fixture("STY-001/good/note_covers_multiline_imports");
         assert!(!codes(source, "app.py").contains(&"STY-001".to_string()));
     }
 
     #[test]
     fn mkdocs_docstrings_reject_asterisk_parameter_markup() {
-        assert!(codes(
-            "def create(task):\n    \"\"\"Create *task*.\"\"\"\n",
-            "app.py"
-        )
-        .contains(&"DOC-001".to_string()));
+        assert!(codes(&fixture("DOC-001/bad/single_asterisks"), "app.py")
+            .contains(&"DOC-001".to_string()));
     }
 
     #[test]
     fn quoted_logging_placeholder_is_allowed() {
-        let bad = codes("logger.error('Could not load %s', name)\n", "app.py");
-        let good = codes("logger.error('Could not load \"%s\"', name)\n", "app.py");
+        let bad = codes(&fixture("STY-003/bad/single_quotes"), "app.py");
+        let good = codes(&fixture("STY-003/good/double_quoted_placeholder"), "app.py");
         assert!(bad.contains(&"STY-003".to_string()));
         assert!(!good.contains(&"STY-003".to_string()));
     }
 
     #[test]
     fn module_assignment_after_function_is_reported() {
-        assert!(codes("def make():\n    pass\n\nVALUE = 1\n", "app.py")
-            .contains(&"STY-004".to_string()));
+        assert!(
+            codes(&fixture("STY-004/bad/assignment_after_function"), "app.py")
+                .contains(&"STY-004".to_string())
+        );
     }
 
     #[test]
     fn empty_return_requires_none() {
-        assert!(codes("def find() -> str | int:\n    return ''\n", "app.py")
+        assert!(codes(&fixture("API-004/bad/union_without_none"), "app.py")
             .contains(&"API-004".to_string()));
     }
 
     #[test]
     fn asserts_are_allowed_in_test_files_only() {
-        assert!(codes("assert ready\n", "app.py").contains(&"API-005".to_string()));
-        assert!(!codes("assert ready\n", "test_app.py").contains(&"API-005".to_string()));
+        assert!(
+            codes(&fixture("API-005/bad/bare_assert"), "app.py").contains(&"API-005".to_string())
+        );
+        assert!(!codes(&fixture("API-005/bad/bare_assert"), "test_app.py")
+            .contains(&"API-005".to_string()));
     }
 
     #[test]
     fn optional_none_comparisons_need_optional_annotation() {
-        assert!(codes(
-            "def run(value: Thing | None):\n    if value is not None:\n        use(value)\n",
-            "app.py"
-        )
-        .contains(&"API-006".to_string()));
-        assert!(!codes(
-            "def run(value: Thing):\n    if value is not None:\n        use(value)\n",
-            "app.py"
-        )
-        .contains(&"API-006".to_string()));
+        assert!(
+            codes(&fixture("API-006/bad/is_not_none"), "app.py").contains(&"API-006".to_string())
+        );
+        assert!(
+            !codes(&fixture("API-006/good/annotation_without_none"), "app.py")
+                .contains(&"API-006".to_string())
+        );
     }
 
     #[test]
     fn indirect_raises_documentation_is_reported() {
-        assert!(codes("def run():\n    \"\"\"Run.\n\n    Raises:\n        ValueError: When broken.\n    \"\"\"\n    dependency()\n", "app.py").contains(&"DOC-002".to_string()));
-        assert!(!codes("def run():\n    \"\"\"Run.\n\n    Raises:\n        ValueError: When broken.\n    \"\"\"\n    raise ValueError()\n", "app.py").contains(&"DOC-002".to_string()));
+        assert!(
+            codes(&fixture("DOC-002/bad/raised_by_dependency"), "app.py")
+                .contains(&"DOC-002".to_string())
+        );
+        assert!(!codes(&fixture("DOC-002/good/raises_instance"), "app.py")
+            .contains(&"DOC-002".to_string()));
     }
 
     #[test]
     fn missing_or_empty_widget_tooltips_are_reported() {
-        let missing = codes(
-            "def build(self):\n    self.button = QPushButton()\n",
-            "app.py",
-        );
-        let empty = codes(
-            "def build(self):\n    self.button = QPushButton()\n    self.button.setToolTip(\"\")\n",
-            "app.py",
-        );
+        let missing = codes(&fixture("GUI-001/bad/attribute_widget"), "app.py");
+        let empty = codes(&fixture("GUI-001/bad/empty_attribute_tooltip"), "app.py");
         assert!(missing.contains(&"GUI-001".to_string()));
         assert!(empty.contains(&"GUI-001".to_string()));
     }
 
     #[test]
     fn custom_widget_definitions_are_not_instances_but_instances_need_tooltips() {
-        let fixture = include_str!("../tests/fixtures/tip.txt");
-        let fixture_findings = findings(fixture, "tip.txt");
+        let source = fixture("GUI-001/good/custom_widget_with_helpers");
+        let fixture_findings = findings(&source, "app.py");
         let fixture_codes = fixture_findings
             .iter()
             .map(|finding| format!("{}:{}: {}", finding.code, finding.line, finding.message))
@@ -2942,69 +2822,32 @@ def run():
             "unexpected findings: {fixture_codes:?}"
         );
 
-        let missing = r#"
-class CustomWidget(QtWidgets.QWidget):
-    def __init__(self):
-        self.label = QtWidgets.QLabel()
-        self.label.setToolTip("Label")
-
-widget = CustomWidget()
-"#;
+        let missing = &fixture("GUI-001/bad/custom_widget_instance");
         assert!(codes(missing, "app.py").contains(&"GUI-001".to_string()));
     }
 
     #[test]
     fn tooltip_helpers_reachable_from_init_are_accepted() {
-        let source = r#"
-class Window:
-    def __init__(self):
-        self.button = QPushButton()
-        self._configure()
-
-    def _configure(self):
-        self._set_button_tooltip()
-
-    def _set_button_tooltip(self):
-        self.button.setToolTip("Open the selected item")
-"#;
+        let source = &fixture("GUI-001/good/tooltip_in_helpers");
         assert!(!codes(source, "app.py").contains(&"GUI-001".to_string()));
     }
 
     #[test]
     fn recursive_tooltip_helper_graphs_are_accepted() {
-        let source = r#"
-class Window:
-    def __init__(self):
-        self.button = QPushButton()
-        self._configure()
-
-    def _configure(self):
-        self._set_button_tooltip()
-
-    def _set_button_tooltip(self):
-        self._configure()
-        self.button.setToolTip("Open the selected item")
-"#;
+        let source = &fixture("GUI-001/good/tooltip_in_recursive_helpers");
         assert!(!codes(source, "app.py").contains(&"GUI-001".to_string()));
     }
 
     #[test]
     fn unreachable_tooltip_helpers_do_not_satisfy_init_widgets() {
-        let source = r#"
-class Window:
-    def __init__(self):
-        self.button = QPushButton()
-
-    def _set_button_tooltip(self):
-        self.button.setToolTip("Open the selected item")
-"#;
+        let source = &fixture("GUI-001/bad/tooltip_in_unused_method");
         assert!(codes(source, "app.py").contains(&"GUI-001".to_string()));
     }
 
     #[test]
     fn qt_model_parent_is_required_for_construction() {
-        let bad = codes("model = QStandardItemModel()\n", "app.py");
-        let good = codes("model = QStandardItemModel(parent=parent)\n", "app.py");
+        let bad = codes(&fixture("GUI-002/bad/no_arguments"), "app.py");
+        let good = codes(&fixture("GUI-002/good/parent_keyword"), "app.py");
         assert!(bad.contains(&"GUI-002".to_string()));
         assert!(!good.contains(&"GUI-002".to_string()));
     }
@@ -3014,13 +2857,11 @@ class Window:
         let sources = vec![
             (
                 PathBuf::from("models.py"),
-                "class ProjectModel(QStandardItemModel):\n    def __init__(self, parent):\n        super().__init__(parent)\n"
-                    .to_string(),
+                fixture("GUI-002/bad/imported_model/models"),
             ),
             (
                 PathBuf::from("views.py"),
-                "from models import ProjectModel as BaseModel\n\nclass ViewModel(BaseModel):\n    pass\n"
-                    .to_string(),
+                fixture("GUI-002/bad/imported_model/views"),
             ),
         ];
         let known = qt_model_classes(&sources);
@@ -3039,13 +2880,11 @@ class Window:
         let sources = vec![
             (
                 PathBuf::from("shared/models.py"),
-                "class ProjectProxy(QAbstractProxyModel):\n    def __init__(self, parent):\n        super().__init__(parent)\n"
-                    .to_string(),
+                fixture("GUI-002/bad/imported_proxy/shared/models"),
             ),
             (
                 PathBuf::from("app/view.py"),
-                "from shared.models import ProjectProxy\n\nclass ViewProxy(ProjectProxy):\n    pass\n"
-                    .to_string(),
+                fixture("GUI-002/bad/imported_proxy/app/view"),
             ),
         ];
         let known = qt_model_classes(&sources);
@@ -3061,31 +2900,26 @@ class Window:
 
     #[test]
     fn noqa_and_selected_suppressions_do_not_overreach() {
-        assert!(codes(
-            "def run():\n    import os  # colint: ignore[API-005]\n",
-            "app.py"
-        )
-        .contains(&"STY-001".to_string()));
-        assert!(!codes("assert value  # noqa\n", "app.py").contains(&"API-005".to_string()));
+        assert!(codes(&fixture("suppressions/bad/other_rule"), "app.py")
+            .contains(&"STY-001".to_string()));
+        assert!(
+            !codes(&fixture("suppressions/good/noqa"), "app.py").contains(&"API-005".to_string())
+        );
     }
 
     #[test]
     fn ignore_accepts_rule_names_alongside_codes() {
-        assert!(!codes(
-            "def run():\n    import os  # colint: ignore[nested-import]\n",
-            "app.py"
-        )
-        .contains(&"STY-001".to_string()));
-        assert!(!codes(
-            "def run():\n    import os  # colint: ignore[nested-import,API-005]\n",
-            "app.py"
-        )
-        .contains(&"STY-001".to_string()));
+        assert!(!codes(&fixture("suppressions/good/rule_name"), "app.py")
+            .contains(&"STY-001".to_string()));
+        assert!(
+            !codes(&fixture("suppressions/good/rule_name_and_code"), "app.py")
+                .contains(&"STY-001".to_string())
+        );
     }
 
     #[test]
     fn nested_function_raises_do_not_justify_outer_raises_docstring() {
-        let source = "def outer():\n    \"\"\"Outer.\n\n    Raises:\n        ValueError: Never directly raised.\n    \"\"\"\n    def inner():\n        raise ValueError()\n";
+        let source = &fixture("DOC-002/bad/raised_by_nested_function");
         assert!(codes(source, "app.py").contains(&"DOC-002".to_string()));
     }
 
@@ -3096,7 +2930,7 @@ class Window:
             rules: HashMap::from([("API-001".to_string(), false)]),
             ..Config::default()
         };
-        let source = "def run(value):\n    if not value:\n        return\n    work()\n";
+        let source = &fixture("API-001/bad/guard_clause");
         assert!(!analyze(Path::new("app.py"), source, &config, false)
             .iter()
             .any(|finding| finding.code == "API-001"));
@@ -3113,7 +2947,7 @@ class Window:
             docstring_convention: "google".to_string(),
             ..Config::default()
         };
-        let source = "def create(task):\n    \"\"\"Create *task*.\"\"\"\n";
+        let source = &fixture("DOC-001/bad/single_asterisks");
         assert!(!analyze(Path::new("app.py"), source, &config, false)
             .iter()
             .any(|finding| finding.code == "DOC-001"));
@@ -3121,11 +2955,8 @@ class Window:
 
     #[test]
     fn exit_status_distinguishes_warnings_escalation_and_errors() {
-        let warning = findings(
-            "def run(value):\n    if not value:\n        return\n",
-            "app.py",
-        );
-        let error = findings("assert ready\n", "app.py");
+        let warning = findings(&fixture("API-001/bad/guard_clause"), "app.py");
+        let error = findings(&fixture("API-005/bad/bare_assert"), "app.py");
         assert_eq!(exit_status(&[], false), 0);
         assert_eq!(exit_status(&warning, false), 0);
         assert_eq!(exit_status(&warning, true), 1);
@@ -3134,7 +2965,7 @@ class Window:
 
     #[test]
     fn multiline_calls_and_import_groups_preserve_diagnostics() {
-        let source = "def run():\n    import os\n    import sys\n\nlogger.error(\n    'Failed for %s',\n    value,\n)\n";
+        let source = &fixture("several_rules/bad/imports_and_multiline_call");
         let codes = codes(source, "app.py");
         assert_eq!(codes.iter().filter(|code| *code == "STY-001").count(), 2);
         assert!(codes.contains(&"STY-003".to_string()));

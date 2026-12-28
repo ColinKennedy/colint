@@ -1,0 +1,3 @@
+model = QStandardItemModel(
+    parent=self,
+)
