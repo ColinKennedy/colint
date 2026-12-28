@@ -453,12 +453,12 @@ impl<'a> Linter<'a> {
                 continue;
             };
             // Passing in the items would still tie the function to what is inside of them.
-            let reads_items = lookups.iter().any(|lookup| {
+            let is_view_of_items = lookups.iter().any(|lookup| {
                 lookup
                     .last()
-                    .is_some_and(|value| reads_inside_items(*value, body, self.src))
+                    .is_some_and(|value| returns_view_of_items(*value, body, self.src))
             });
-            if reads_items {
+            if is_view_of_items {
                 continue;
             }
             let targets = lookups
@@ -1781,16 +1781,17 @@ fn is_comprehension_target(node: Node) -> bool {
     false
 }
 
-/// Whether a looked-up value is looped over, directly or through a local, and
-/// something is read from inside of its items.
-fn reads_inside_items(value: Node, body: Node, src: &str) -> bool {
+/// Whether a looked-up value, directly or through a local, is what a returned
+/// comprehension loops over, and something is read from inside of its items. Such
+/// a function is a view of its parameter, such as the status of each step.
+fn returns_view_of_items(value: Node, body: Node, src: &str) -> bool {
     let value = outer_parentheses(value);
     let Some(parent) = value.parent() else {
         return false;
     };
     let is_right = parent.child_by_field_name("right") == Some(value);
     match parent.kind() {
-        "for_statement" | "for_in_clause" if is_right => loop_reads_items(parent, src),
+        "for_in_clause" if is_right => is_returned_view(parent, src),
         "assignment" if is_right => {
             let Some(local) = parent
                 .child_by_field_name("left")
@@ -1801,39 +1802,59 @@ fn reads_inside_items(value: Node, body: Node, src: &str) -> bool {
             references(body, text(local, src), src)
                 .into_iter()
                 .filter_map(|reference| reference.parent())
-                .any(|user| {
-                    matches!(user.kind(), "for_statement" | "for_in_clause")
-                        && loop_reads_items(user, src)
-                })
+                .any(|user| user.kind() == "for_in_clause" && is_returned_view(user, src))
         }
         _ => false,
     }
 }
 
-/// Whether a loop or comprehension clause looks inside of what it loops over, such
-/// as `step["status"]` or `user.name`.
-fn loop_reads_items(clause: Node, src: &str) -> bool {
-    let Some(target) = clause.child_by_field_name("left") else {
+/// Whether the comprehension of a `for` clause is returned and looks inside of
+/// what it loops over, such as `step["status"]` or `user.name`.
+fn is_returned_view(clause: Node, src: &str) -> bool {
+    let (Some(target), Some(comprehension)) = (clause.child_by_field_name("left"), clause.parent())
+    else {
         return false;
     };
-    // A comprehension uses its names outside of the clause that binds them.
-    let scope = if clause.kind() == "for_in_clause" {
-        clause.parent()
-    } else {
-        clause.child_by_field_name("body")
-    };
-    let Some(scope) = scope else {
+    if !is_returned(comprehension, src) {
         return false;
-    };
+    }
     let mut reads = false;
     walk(target, &mut |name| {
         if name.kind() == "identifier" {
-            reads |= references(scope, text(name, src), src)
+            reads |= references(comprehension, text(name, src), src)
                 .into_iter()
                 .any(|reference| next_access(reference).is_some());
         }
     });
     reads
+}
+
+/// Whether `node` is returned, as it is or as a collection such as `tuple(node)`.
+fn is_returned(node: Node, src: &str) -> bool {
+    let node = outer_parentheses(node);
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    let is_collected = |call: Node| {
+        call.kind() == "call"
+            && call
+                .child_by_field_name("function")
+                .is_some_and(|function| {
+                    matches!(
+                        text(function, src),
+                        "dict" | "frozenset" | "list" | "set" | "sorted" | "tuple"
+                    )
+                })
+    };
+    match parent.kind() {
+        "return_statement" => true,
+        // A generator is its own argument list, as in `tuple(x for x in y)`.
+        "call" => is_collected(parent) && is_returned(parent, src),
+        "argument_list" => parent
+            .parent()
+            .is_some_and(|call| is_collected(call) && is_returned(call, src)),
+        _ => false,
+    }
 }
 
 /// Writes a lookup on one line, without unusual spacing or needless parentheses.
