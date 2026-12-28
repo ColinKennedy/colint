@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [master]
   # GitHub also runs this for every pull request of a stack.
   pull_request:
     branches: [master]
