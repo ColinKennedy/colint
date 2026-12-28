@@ -20,6 +20,8 @@ cargo run -- --include-header src
 
 Contributors can run the same quality gates as CI with `cargo fmt --check`,
 `cargo clippy --all-targets -- -D warnings`, and `cargo test --all-targets`.
+Every merge is released, so each pull request needs a new version; see
+[PUBLISHING.md](PUBLISHING.md).
 
 Rules have stable codes in the `GRP-NNN` form, grouped by check category
 (`API`, `DOC`, `STY`, `GUI` — see [Checks](#checks) below). A line may

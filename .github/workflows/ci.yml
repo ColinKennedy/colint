@@ -2,7 +2,14 @@ name: CI
 
 on:
   push:
+  # GitHub also runs this for every pull request of a stack.
   pull_request:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Branch whose version this one must be newer than
+        default: master
 
 permissions:
   contents: read
@@ -19,3 +26,49 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all-targets
+      - run: python3 -m unittest discover --start-directory scripts
+
+  version:
+    name: Version bumped
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 scripts/version.py check "origin/$BASE"
+        env:
+          BASE: ${{ github.base_ref || inputs.base }}
+
+  bump:
+    name: Bump the version
+    # Forks get a read-only token, so their authors run the script themselves.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+          fetch-depth: 0
+      - shell: bash
+        env:
+          BASE: ${{ github.base_ref }}
+          BRANCH: ${{ github.head_ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 scripts/version.py bump "origin/$BASE"
+          if git diff --quiet; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --all --message "Bump the version"
+          git push origin "HEAD:$BRANCH"
+          # A push made with this token starts no runs by itself.
+          gh workflow run ci.yml --ref "$BRANCH" --field base="$BASE"

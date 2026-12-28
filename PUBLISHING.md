@@ -1,23 +1,47 @@
-# Publishing `colint` to PyPI
+# Releasing `colint`
 
-The PyPI distribution name is `colint`, owned by the `ColinKennedy` PyPI account. It packages the Rust `colint` executable with Maturin's `bin` bindings, so users install and run it with:
+Every merge into `master` publishes a GitHub release and a PyPI release. Nobody
+tags or uploads by hand.
+
+## Versions
+
+`Cargo.toml` holds the version. Each pull request needs one that is newer than
+the branch it merges into.
+
+- CI raises the minor version by committing to the pull request branch. Run
+  `git pull` before your next push.
+- To release a patch or major version, set it yourself. CI keeps any newer
+  version.
+- The **Version bumped** check fails if the version is not newer.
+
+CI cannot push to forks, and cannot bump a branch that is behind a newer
+version. Update the branch first, or bump it yourself:
 
 ```shell
-python -m pip install colint
-colint --help
+git fetch --tags origin
+python scripts/version.py bump origin/master
 ```
 
-## One-time setup
+In a stack, each branch needs a newer version than the one below it. Bumping
+each branch with `bump <branch below>` before pushing saves a rebase per level.
 
-1. Create the `colint` project under the `ColinKennedy` PyPI account (or use a first publish from the release workflow).
-2. Push this repository to GitHub.
-3. In PyPI project settings, add a trusted publisher for that GitHub repository and the `publish-pypi.yml` workflow. The workflow uses OpenID Connect; no PyPI token is stored in GitHub.
+## What happens after a merge
 
-## Release
+The `publish-pypi.yml` workflow finds every version on `master` that has no tag,
+so a merged stack publishes one release per pull request. For each one it builds
+wheels and an sdist, creates the tag and GitHub release, and uploads to PyPI.
 
-1. Update the version in `Cargo.toml`. Maturin uses that single source for the
-   Python distribution version.
-2. Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --all-targets`.
-3. Create and push a matching annotated tag, for example `git tag -a v0.1.0 -m "v0.1.0"; git push origin v0.1.0`.
+If a run fails, re-run its failed jobs. You can also start the workflow by hand
+to release anything that still has no tag.
 
-Pushing a `v*` tag builds platform wheels and an sdist, creates a GitHub Release with those artifacts attached, then publishes the assembled artifacts through PyPI trusted publishing. The workflow rejects a tag whose version does not match `Cargo.toml`, before building or publishing any artifacts.
+Two open pull requests can pick the same version, and the check of the second
+one does not run again by itself. The release workflow then fails, and the next
+merge releases both changes. Requiring branches to be up to date in the branch
+protection of `master` prevents this.
+
+## One-time PyPI setup
+
+The PyPI distribution `colint` is owned by the `ColinKennedy` account and ships
+the Rust executable with Maturin's `bin` bindings. Its trusted publisher must
+name this repository, the `publish-pypi.yml` workflow and the `pypi`
+environment. No PyPI token is stored in GitHub.

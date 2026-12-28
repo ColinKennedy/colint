@@ -3,120 +3,101 @@ name: Release and publish to PyPI
 on:
   push:
     branches: [master]
+  workflow_dispatch:
 
+# A newer run may replace a waiting one. Nothing is lost, because every run
+# releases all versions that are still missing.
 concurrency:
   group: release-master
   cancel-in-progress: false
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
-  prepare:
-    name: Create next minor version
+  plan:
+    name: Find unreleased versions
     runs-on: ubuntu-latest
     outputs:
-      tag: ${{ steps.version.outputs.tag }}
+      releases: ${{ steps.pending.outputs.releases }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - id: version
-        name: Bump the package version and tag it
+      - id: pending
         shell: bash
         run: |
           set -euo pipefail
-          git fetch --force --tags origin
-          latest_tag="$(git tag --list 'v*' --sort=-version:refname | head -n1)"
-          if [[ -z "$latest_tag" ]]; then
-            next_version="0.1.0"
-          else
-            IFS=. read -r major minor patch <<< "${latest_tag#v}"
-            next_version="$major.$((minor + 1)).0"
-          fi
-
-          python3 - "$next_version" <<'PY'
-          import re
-          import sys
-          from pathlib import Path
-
-          version = sys.argv[1]
-          patterns = {
-              "Cargo.toml": r'(?m)^(version = )"[^"]+"$',
-              "Cargo.lock": r'(?m)(\[\[package\]\]\nname = "colint"\nversion = )"[^"]+"$',
-          }
-          for filename, pattern in patterns.items():
-              path = Path(filename)
-              updated, count = re.subn(pattern, rf'\g<1>"{version}"', path.read_text())
-              if count != 1:
-                  raise SystemExit(f"Could not update the package version in {filename}")
-              path.write_text(updated)
-          PY
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.toml Cargo.lock
-          git commit -m "Release v$next_version"
-          git tag -a "v$next_version" -m "Release v$next_version"
-          git push origin HEAD:master --follow-tags
-          echo "tag=v$next_version" >> "$GITHUB_OUTPUT"
+          releases="$(python3 scripts/version.py pending)"
+          echo "releases=$releases" | tee -a "$GITHUB_OUTPUT"
 
   build:
-    name: Build ${{ matrix.os }} artifact
-    needs: prepare
+    name: Build ${{ matrix.release.tag }} on ${{ matrix.os }}
+    needs: plan
+    if: needs.plan.outputs.releases != '[]'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            args: --release --out dist --compatibility pypi --sdist
-          - os: macos-latest
-            args: --release --out dist --compatibility pypi
-          - os: windows-latest
-            args: --release --out dist --compatibility pypi
+        release: ${{ fromJSON(needs.plan.outputs.releases) }}
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.prepare.outputs.tag }}
+          ref: ${{ matrix.release.sha }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: PyO3/maturin-action@v1
         with:
           command: build
-          args: ${{ matrix.args }}
+          args: >-
+            --release --out dist --compatibility pypi
+            ${{ matrix.os == 'ubuntu-latest' && '--sdist' || '' }}
       - uses: actions/upload-artifact@v4
         with:
-          name: wheels-${{ matrix.os }}
+          name: wheels-${{ matrix.release.tag }}-${{ matrix.os }}
           path: dist
 
   release:
-    name: Create GitHub release
-    needs: [prepare, build]
+    name: Create GitHub release ${{ matrix.release.tag }}
+    needs: [plan, build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    strategy:
+      # Oldest first, so that the newest one ends up as the latest release.
+      max-parallel: 1
+      matrix:
+        release: ${{ fromJSON(needs.plan.outputs.releases) }}
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: wheels-*
+          pattern: wheels-${{ matrix.release.tag }}-*
           path: dist
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ needs.prepare.outputs.tag }}
+          tag_name: ${{ matrix.release.tag }}
+          target_commitish: ${{ matrix.release.sha }}
           generate_release_notes: true
           files: dist/*
 
   publish:
-    name: Publish colint to PyPI
-    needs: release
+    name: Publish ${{ matrix.release.tag }} to PyPI
+    needs: [plan, release]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
       id-token: write
+    strategy:
+      max-parallel: 1
+      matrix:
+        release: ${{ fromJSON(needs.plan.outputs.releases) }}
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: wheels-*
+          pattern: wheels-${{ matrix.release.tag }}-*
           path: dist
           merge-multiple: true
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
