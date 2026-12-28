@@ -447,7 +447,9 @@ impl<'a> Linter<'a> {
                 continue;
             }
             let uses = references(body, name, self.src);
-            let Some(lookups) = lookups_of_one_value(&uses, function, self.src) else {
+            let is_path = parameter_annotation(parameter)
+                .is_some_and(|annotation| is_path(text(annotation, self.src)));
+            let Some(lookups) = lookups_of_one_value(&uses, function, is_path, self.src) else {
                 continue;
             };
             let targets = lookups
@@ -1583,6 +1585,31 @@ fn split_outside_brackets(text: &str, separator: char) -> Vec<&str> {
     .collect()
 }
 
+/// Whether an annotation is a path, such as `Path` or `pathlib.Path | None`.
+fn is_path(annotation: &str) -> bool {
+    let annotation = annotation.trim().trim_matches(['"', '\'']);
+    let mut types = annotation
+        .split('|')
+        .map(str::trim)
+        .filter(|name| *name != "None")
+        .peekable();
+    types.peek().is_some()
+        && types.all(|name| {
+            matches!(
+                name.rsplit('.').next(),
+                Some("Path" | "PurePath" | "PurePosixPath" | "PureWindowsPath")
+            )
+        })
+}
+
+/// Whether an attribute gets a part of a path without using the file system.
+fn is_path_part(attribute: Node, src: &str) -> bool {
+    matches!(
+        last_segment(attribute, src),
+        Some("name" | "parent" | "stem" | "suffix")
+    )
+}
+
 /// Identifier nodes that read `name`, excluding attribute names
 /// (`other.name`) and keyword names (`call(name=...)`).
 fn references<'t>(scope: Node<'t>, name: &str, src: &str) -> Vec<Node<'t>> {
@@ -1622,6 +1649,7 @@ struct Loftable<'a> {
 fn lookups_of_one_value<'t>(
     uses: &[Node<'t>],
     function: Node<'t>,
+    is_path: bool,
     src: &str,
 ) -> Option<Vec<Vec<Node<'t>>>> {
     let mut lookups = uses
@@ -1640,8 +1668,8 @@ fn lookups_of_one_value<'t>(
     let expected = lookup_tokens(lookups.first()?, src);
     let gets_the_value = |lookup: &Vec<Node>| match lookup.as_slice() {
         [] => false,
-        // A plain `thing.value` is not a query.
-        [only] if only.kind() == "attribute" => false,
+        // A plain `thing.value` is not a query, but a part of a path is.
+        [only] if only.kind() == "attribute" && !(is_path && is_path_part(*only, src)) => false,
         lookup => lookup_tokens(lookup, src) == expected,
     };
     lookups.iter().all(gets_the_value).then_some(lookups)
