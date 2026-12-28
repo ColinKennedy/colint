@@ -377,6 +377,11 @@ fn api002_skips_test_functions_in_test_files_only() {
     run("API-002", "app.py", &[("good/test_files", 1)]);
 }
 
+#[test]
+fn api002_skips_repeated_helpers_in_test_files_only() {
+    run("API-002", "test_app.py", &[("bad/test_files", 1)]);
+}
+
 // API-001 predicate-in-function ---------------------------------------------
 
 #[test]

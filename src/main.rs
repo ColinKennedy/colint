@@ -469,6 +469,10 @@ impl<'a> Linter<'a> {
         if candidates.is_empty() {
             return;
         }
+        // Moving the lookup out of a shared test helper would repeat it at every call.
+        if self.is_test && call_count(function, self.src) > 1 {
+            return;
+        }
         let quote_all = |text: fn(&Loftable) -> String| {
             let items = candidates.iter().map(text).collect::<Vec<_>>();
             join_human(&items, "and")
@@ -1601,6 +1605,29 @@ fn is_path_part(attribute: Node, src: &str) -> bool {
         last_segment(attribute, src),
         Some("name" | "parent" | "stem" | "suffix")
     )
+}
+
+/// How often a file calls a function, either as `name()` or as `self.name()`.
+fn call_count(function: Node, src: &str) -> usize {
+    let Some(name) = function.child_by_field_name("name") else {
+        return 0;
+    };
+    let name = text(name, src);
+    let mut file = function;
+    while let Some(parent) = file.parent() {
+        file = parent;
+    }
+    let mut count = 0;
+    walk(file, &mut |node| {
+        let called = node
+            .child_by_field_name("function")
+            .filter(|_| node.kind() == "call")
+            .map(|called| text(called, src));
+        if called.is_some_and(|called| called.strip_prefix("self.").unwrap_or(called) == name) {
+            count += 1;
+        }
+    });
+    count
 }
 
 /// Identifier nodes that read `name`, excluding attribute names
