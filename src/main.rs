@@ -432,6 +432,7 @@ impl<'a> Linter<'a> {
         let Some(body) = function.child_by_field_name("body") else {
             return;
         };
+        let locals = local_names(body, self.src);
         let mut candidates = Vec::new();
         for parameter in code_children(parameters) {
             let Some((name, splat)) = parameter_name(parameter, self.src) else {
@@ -447,7 +448,7 @@ impl<'a> Linter<'a> {
                 continue;
             }
             let uses = references(body, name, self.src);
-            let Some(lookups) = lookups_of_one_value(&uses, self.src) else {
+            let Some(lookups) = lookups_of_one_value(&uses, &locals, self.src) else {
                 continue;
             };
             let targets = lookups
@@ -1619,10 +1620,18 @@ struct Loftable<'a> {
 /// Several uses must repeat one hard-coded lookup, such as `thing["foo"][-1]`.
 /// Calls do not count there because each one may return something else, but what
 /// they are called on does: `thing["foo"].upper()` only needs `thing["foo"]`.
-fn lookups_of_one_value<'t>(uses: &[Node<'t>], src: &str) -> Option<Vec<Vec<Node<'t>>>> {
+fn lookups_of_one_value<'t>(
+    uses: &[Node<'t>],
+    locals: &HashSet<&str>,
+    src: &str,
+) -> Option<Vec<Vec<Node<'t>>>> {
     let mut lookups = uses
         .iter()
-        .map(|reference| fixed_accesses(*reference))
+        .map(|reference| {
+            let mut accesses = fixed_accesses(*reference);
+            truncate_at_computed_call(&mut accesses, locals, src);
+            accesses
+        })
         .collect::<Vec<_>>();
     if lookups.len() > 1 {
         for lookup in &mut lookups {
@@ -1637,6 +1646,41 @@ fn lookups_of_one_value<'t>(uses: &[Node<'t>], src: &str) -> Option<Vec<Vec<Node
         lookup => lookup_tokens(lookup, src) == expected,
     };
     lookups.iter().all(gets_the_value).then_some(lookups)
+}
+
+/// The names that a function assigns, including loop variables.
+fn local_names<'a>(body: Node, src: &'a str) -> HashSet<&'a str> {
+    let mut names = HashSet::new();
+    walk(body, &mut |node| {
+        if node.kind() == "identifier" && is_write_target(node) {
+            names.insert(text(node, src));
+        }
+    });
+    names
+}
+
+/// Drops a call whose arguments only exist inside of the function, such as
+/// `thing.get(key)` in a loop over `key`, and everything after it.
+fn truncate_at_computed_call(accesses: &mut Vec<Node>, locals: &HashSet<&str>, src: &str) {
+    let computed = accesses.iter().position(|access| {
+        access
+            .child_by_field_name("arguments")
+            .is_some_and(|arguments| {
+                locals
+                    .iter()
+                    .any(|name| !references(arguments, name, src).is_empty())
+            })
+    });
+    let Some(call) = computed else {
+        return;
+    };
+    accesses.truncate(call);
+    if accesses
+        .last()
+        .is_some_and(|access| access.kind() == "attribute")
+    {
+        accesses.pop();
+    }
 }
 
 /// Writes a lookup on one line, without unusual spacing or needless parentheses.
