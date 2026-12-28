@@ -440,6 +440,12 @@ impl<'a> Linter<'a> {
             if splat || name == "self" || name == "cls" {
                 continue;
             }
+            // A simple value is not a larger object that the function could do without.
+            let is_simple = parameter_annotation(parameter)
+                .is_some_and(|annotation| is_simple_value(text(annotation, self.src)));
+            if is_simple {
+                continue;
+            }
             let uses = references(body, name, self.src);
             let Some(lookups) = lookups_of_one_value(&uses, self.src) else {
                 continue;
@@ -1517,6 +1523,25 @@ fn is_test_path(path: &Path) -> bool {
 }
 
 // API-002 helpers -----------------------------------------------------------
+
+/// Whether an annotation only allows built-in immutable values, or `None`, such as
+/// `str`, `int | None`, and `Optional[bytes]`. Containers hold other values, so
+/// `tuple` and `frozenset` do not count.
+fn is_simple_value(annotation: &str) -> bool {
+    let annotation = annotation.trim().trim_matches(['"', '\'']);
+    let annotation = annotation.strip_prefix("typing.").unwrap_or(annotation);
+    let annotation = annotation
+        .strip_prefix("Optional[")
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(annotation);
+    let mut types = annotation
+        .split('|')
+        .map(str::trim)
+        .filter(|name| *name != "None")
+        .peekable();
+    types.peek().is_some()
+        && types.all(|name| matches!(name, "bool" | "bytes" | "complex" | "float" | "int" | "str"))
+}
 
 /// Identifier nodes that read `name`, excluding attribute names
 /// (`other.name`) and keyword names (`call(name=...)`).
