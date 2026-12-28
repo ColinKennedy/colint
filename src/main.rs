@@ -1585,21 +1585,14 @@ fn split_outside_brackets(text: &str, separator: char) -> Vec<&str> {
     .collect()
 }
 
-/// Whether an annotation is a path, such as `Path` or `pathlib.Path | None`.
+/// Whether an annotation is a path, such as `Path` or `Optional[pathlib.Path]`.
 fn is_path(annotation: &str) -> bool {
-    let annotation = annotation.trim().trim_matches(['"', '\'']);
-    let mut types = annotation
-        .split('|')
-        .map(str::trim)
-        .filter(|name| *name != "None")
-        .peekable();
-    types.peek().is_some()
-        && types.all(|name| {
-            matches!(
-                name.rsplit('.').next(),
-                Some("Path" | "PurePath" | "PurePosixPath" | "PureWindowsPath")
-            )
-        })
+    allows_only(annotation, |name| {
+        matches!(
+            name.rsplit('.').next(),
+            Some("Path" | "PurePath" | "PurePosixPath" | "PureWindowsPath")
+        )
+    })
 }
 
 /// Whether an attribute gets a part of a path without using the file system.
