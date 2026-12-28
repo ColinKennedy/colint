@@ -419,6 +419,13 @@ impl<'a> Linter<'a> {
         if has_decorator(function, self.src, "override") {
             return;
         }
+        // pytest chooses what to pass to a test by the names of its parameters.
+        let is_test_function = function
+            .child_by_field_name("name")
+            .is_some_and(|name| text(name, self.src).starts_with("test_"));
+        if self.is_test && is_test_function {
+            return;
+        }
         let Some(parameters) = function.child_by_field_name("parameters") else {
             return;
         };
