@@ -1590,17 +1590,13 @@ fn split_outside_brackets(text: &str, separator: char) -> Vec<&str> {
 
 /// Whether an annotation is a dictionary, such as `dict[str, int]` or `Mapping`.
 fn is_mapping(annotation: &str) -> bool {
-    let annotation = annotation.trim().trim_matches(['"', '\'']);
-    let name = annotation
-        .split(['[', '|'])
-        .next()
-        .unwrap_or_default()
-        .trim();
-    let name = name.rsplit('.').next().unwrap_or_default();
-    matches!(
-        name,
-        "Dict" | "dict" | "Mapping" | "MutableMapping" | "OrderedDict" | "defaultdict"
-    )
+    allows_only(annotation, |annotation| {
+        let name = annotation.split('[').next().unwrap_or_default().trim();
+        matches!(
+            name.rsplit('.').next().unwrap_or_default(),
+            "Dict" | "dict" | "Mapping" | "MutableMapping" | "OrderedDict" | "defaultdict"
+        )
+    })
 }
 
 /// Whether a lookup starts by viewing a whole dictionary, such as `.items()`.
