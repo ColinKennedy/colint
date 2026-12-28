@@ -1607,7 +1607,8 @@ fn is_path_part(attribute: Node, src: &str) -> bool {
     )
 }
 
-/// How often a file calls a function, either as `name()` or as `self.name()`.
+/// How often a file calls this function, either as `name()` or, for a method, as
+/// `self.name()` in its class. Other functions with the same name do not count.
 fn call_count(function: Node, src: &str) -> usize {
     let Some(name) = function.child_by_field_name("name") else {
         return 0;
@@ -1617,17 +1618,72 @@ fn call_count(function: Node, src: &str) -> usize {
     while let Some(parent) = file.parent() {
         file = parent;
     }
+    let class = enclosing_class(function);
     let mut count = 0;
     walk(file, &mut |node| {
-        let called = node
+        let Some(called) = node
             .child_by_field_name("function")
             .filter(|_| node.kind() == "call")
-            .map(|called| text(called, src));
-        if called.is_some_and(|called| called.strip_prefix("self.").unwrap_or(called) == name) {
+        else {
+            return;
+        };
+        let called = text(called, src);
+        let is_this_function = if called == name {
+            visible_function(node, name, src) == Some(function)
+        } else {
+            called.strip_prefix("self.") == Some(name)
+                && class.is_some()
+                && nearest_class(node) == class
+        };
+        if is_this_function {
             count += 1;
         }
     });
     count
+}
+
+fn nearest_class(node: Node) -> Option<Node> {
+    let mut parent = node.parent();
+    while let Some(current) = parent {
+        if current.kind() == "class_definition" {
+            return Some(current);
+        }
+        parent = current.parent();
+    }
+    None
+}
+
+/// The function that a bare `name` means at `node`. Python looks in the enclosing
+/// functions and then the module, but never in a class.
+fn visible_function<'t>(node: Node<'t>, name: &str, src: &str) -> Option<Node<'t>> {
+    let mut scope = node;
+    while let Some(parent) = scope.parent() {
+        scope = parent;
+        let body = match scope.kind() {
+            "function_definition" => scope.child_by_field_name("body"),
+            "module" => Some(scope),
+            _ => None,
+        };
+        let defined = body.and_then(|body| {
+            code_children(body)
+                .into_iter()
+                .map(|statement| {
+                    statement
+                        .child_by_field_name("definition")
+                        .unwrap_or(statement)
+                })
+                .find(|definition| {
+                    definition.kind() == "function_definition"
+                        && definition
+                            .child_by_field_name("name")
+                            .is_some_and(|defined| text(defined, src) == name)
+                })
+        });
+        if defined.is_some() {
+            return defined;
+        }
+    }
+    None
 }
 
 /// Identifier nodes that read `name`, excluding attribute names
