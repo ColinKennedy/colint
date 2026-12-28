@@ -452,6 +452,15 @@ impl<'a> Linter<'a> {
             let Some(lookups) = lookups_of_one_value(&uses, function, is_path, self.src) else {
                 continue;
             };
+            // Passing in the items would still tie the function to what is inside of them.
+            let reads_items = lookups.iter().any(|lookup| {
+                lookup
+                    .last()
+                    .is_some_and(|value| reads_inside_items(*value, body, self.src))
+            });
+            if reads_items {
+                continue;
+            }
             let targets = lookups
                 .iter()
                 .filter_map(|lookup| lookup.last())
@@ -1770,6 +1779,61 @@ fn is_comprehension_target(node: Node) -> bool {
         parent = current.parent();
     }
     false
+}
+
+/// Whether a looked-up value is looped over, directly or through a local, and
+/// something is read from inside of its items.
+fn reads_inside_items(value: Node, body: Node, src: &str) -> bool {
+    let value = outer_parentheses(value);
+    let Some(parent) = value.parent() else {
+        return false;
+    };
+    let is_right = parent.child_by_field_name("right") == Some(value);
+    match parent.kind() {
+        "for_statement" | "for_in_clause" if is_right => loop_reads_items(parent, src),
+        "assignment" if is_right => {
+            let Some(local) = parent
+                .child_by_field_name("left")
+                .filter(|left| left.kind() == "identifier")
+            else {
+                return false;
+            };
+            references(body, text(local, src), src)
+                .into_iter()
+                .filter_map(|reference| reference.parent())
+                .any(|user| {
+                    matches!(user.kind(), "for_statement" | "for_in_clause")
+                        && loop_reads_items(user, src)
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Whether a loop or comprehension clause looks inside of what it loops over, such
+/// as `step["status"]` or `user.name`.
+fn loop_reads_items(clause: Node, src: &str) -> bool {
+    let Some(target) = clause.child_by_field_name("left") else {
+        return false;
+    };
+    // A comprehension uses its names outside of the clause that binds them.
+    let scope = if clause.kind() == "for_in_clause" {
+        clause.parent()
+    } else {
+        clause.child_by_field_name("body")
+    };
+    let Some(scope) = scope else {
+        return false;
+    };
+    let mut reads = false;
+    walk(target, &mut |name| {
+        if name.kind() == "identifier" {
+            reads |= references(scope, text(name, src), src)
+                .into_iter()
+                .any(|reference| next_access(reference).is_some());
+        }
+    });
+    reads
 }
 
 /// Writes a lookup on one line, without unusual spacing or needless parentheses.
