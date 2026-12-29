@@ -419,7 +419,11 @@ impl<'a> Linter<'a> {
     // API-002 -------------------------------------------------------------
 
     fn check_lofting(&mut self, function: Node) {
-        if self.cfg.api002_skip_private_definitions && is_private_definition(function, self.src) {
+        if self.cfg.api002_skip_private_definitions
+            && (is_private_definition(function, self.src)
+                || enclosing_definition(function)
+                    .is_some_and(|parent| parent.kind() == "function_definition"))
+        {
             return;
         }
         if has_fixed_signature(function, self.src, &self.pytest_fixtures) {
