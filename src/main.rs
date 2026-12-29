@@ -301,6 +301,7 @@ fn analyze_with_qt_model_classes(
         cfg: config,
         strict,
         is_test: is_test_path(path),
+        pytest_fixtures: pytest_fixture_names(root, src),
         ignored: config.ignored_rules(path),
         out: Vec::new(),
     };
@@ -345,6 +346,7 @@ struct Linter<'a> {
     cfg: &'a Config,
     strict: bool,
     is_test: bool,
+    pytest_fixtures: HashSet<String>,
     /// Rules that `per-file-ignores` turns off here, even with `--strict`.
     ignored: HashSet<&'static str>,
     out: Vec<Finding>,
@@ -420,7 +422,7 @@ impl<'a> Linter<'a> {
         if self.cfg.api002_skip_private_definitions && is_private_definition(function, self.src) {
             return;
         }
-        if has_decorator(function, self.src, "override") {
+        if has_fixed_signature(function, self.src, &self.pytest_fixtures) {
             return;
         }
         // pytest chooses what to pass to a test by the names of its parameters.
@@ -514,7 +516,7 @@ impl<'a> Linter<'a> {
             let name = text(name, self.src);
             let message = format!("parameter {names} is only used to get {values}");
             let advice = format!("If `{name}` needs to know how `{owner}` stores its data, consider making it a method on `{owner}`. Otherwise, pass {values} directly.");
-            self.report_with_advice(function, "API-002", &message, &advice);
+            self.report_lofting(function, &message, &advice);
             return;
         }
         let function_name = function
@@ -531,7 +533,33 @@ impl<'a> Linter<'a> {
         } else {
             format!("parameters {names} are only used to get {values}{consumer}; let the caller pass those values instead")
         };
-        self.report(function, "API-002", &message);
+        self.report_lofting(function, &message, rule("API-002").recommendation);
+    }
+
+    fn report_lofting(&mut self, function: Node, message: &str, advice: &str) {
+        let name = function
+            .child_by_field_name("name")
+            .map_or("", |n| self.text(n));
+        let test_module = self
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| stem.starts_with("test") || stem.ends_with("_test"));
+        let definition = function
+            .parent()
+            .filter(|node| node.kind() == "decorated_definition")
+            .unwrap_or(function);
+        if test_module
+            && !name.starts_with('_')
+            && definition
+                .parent()
+                .is_some_and(|node| node.kind() == "module")
+        {
+            let advice = format!("{advice} If other tests import `{name}`, consider moving it to a shared module such as `tests/helpers.py`.");
+            self.report_with_advice(function, "API-002", message, &advice);
+        } else {
+            self.report_with_advice(function, "API-002", message, advice);
+        }
     }
 
     // API-003 -------------------------------------------------------------
@@ -1342,7 +1370,41 @@ fn enclosing_class(function: Node) -> Option<Node> {
         .filter(|class| class.kind() == "class_definition")
 }
 
-fn has_decorator(function: Node, src: &str, name: &str) -> bool {
+/// Pytest supplies fixture arguments by name, including in conftest.py and plugins.
+fn pytest_fixture_names(root: Node, src: &str) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let mut cursor = root.walk();
+    for statement in root.named_children(&mut cursor) {
+        let from_pytest = match statement.kind() {
+            "import_statement" => false,
+            "import_from_statement"
+                if statement
+                    .child_by_field_name("module_name")
+                    .is_some_and(|module| text(module, src) == "pytest") =>
+            {
+                true
+            }
+            _ => continue,
+        };
+        let mut imports = statement.walk();
+        for name in statement.children_by_field_name("name", &mut imports) {
+            let original = text(name.child_by_field_name("name").unwrap_or(name), src);
+            let alias = text(name.child_by_field_name("alias").unwrap_or(name), src);
+            match (from_pytest, original) {
+                (false, "pytest") => {
+                    names.insert(format!("{alias}.fixture"));
+                }
+                (true, "fixture") => {
+                    names.insert(alias.to_owned());
+                }
+                _ => {}
+            }
+        }
+    }
+    names
+}
+
+fn has_fixed_signature(function: Node, src: &str, pytest_fixtures: &HashSet<String>) -> bool {
     let Some(decorated) = function
         .parent()
         .filter(|parent| parent.kind() == "decorated_definition")
@@ -1351,11 +1413,17 @@ fn has_decorator(function: Node, src: &str, name: &str) -> bool {
     };
     let mut cursor = decorated.walk();
     let found = decorated.named_children(&mut cursor).any(|decorator| {
-        decorator.kind() == "decorator"
-            && code_children(decorator)
-                .first()
-                .and_then(|expression| last_segment(*expression, src))
-                == Some(name)
+        if decorator.kind() != "decorator" {
+            return false;
+        }
+        let Some(&expression) = code_children(decorator).first() else {
+            return false;
+        };
+        let target = expression
+            .child_by_field_name("function")
+            .unwrap_or(expression);
+        last_segment(expression, src) == Some("override")
+            || pytest_fixtures.contains(text(target, src))
     });
     found
 }
@@ -3339,6 +3407,32 @@ mod tests {
             assert!(finding
                 .recommendation
                 .contains(r#"`player.state()["steps"]`"#));
+        }
+    }
+
+    #[test]
+    fn lofting_suggests_a_shared_module_only_in_test_modules() {
+        let source = fixture("API-002/bad/returned_matches");
+        for path in [
+            "tests/test_search.py",
+            "search_test.py",
+            "tests/helpers.py",
+            "app.py",
+            "conftest.py",
+        ] {
+            let results = findings(&source, path);
+            let finding = results
+                .iter()
+                .find(|finding| finding.code == "API-002")
+                .unwrap();
+            assert!(finding.message.contains("`index.match(request)`"));
+            assert_eq!(
+                finding
+                    .recommendation
+                    .contains("If other tests import `found`"),
+                matches!(path, "tests/test_search.py" | "search_test.py"),
+                "{path}"
+            );
         }
     }
 
