@@ -37,6 +37,7 @@ strip = true
 lint = [
     "lapsed~=3.4",
     "mypy~=2.5",
+    "privatable~=0.16.1",
     "ruff~=0.17.8",
 ]
 
