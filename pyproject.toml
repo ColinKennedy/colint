@@ -30,3 +30,22 @@ Source = "https://github.com/ColinKennedy/colint"
 bindings = "bin"
 compatibility = "pypi"
 strip = true
+
+# Linters for the Python in this repository. Install with:
+# python -m pip install --group lint
+[dependency-groups]
+lint = [
+    "ruff~=0.17.8",
+]
+
+# Every linter skips the Python that colint's own tests read as input.
+[tool.ruff]
+# scripts/ needs tomllib.
+target-version = "py311"
+extend-exclude = ["imports_example.py", "tests/fixtures"]
+
+[tool.ruff.lint]
+extend-select = ["D"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"

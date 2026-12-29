@@ -3,9 +3,8 @@ name: CI
 on:
   push:
     branches: [master]
-  # GitHub also runs this for every pull request of a stack.
+  # Every pull request, including the stacked ones.
   pull_request:
-    branches: [master]
 
 permissions:
   contents: read
@@ -23,6 +22,18 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all-targets
       - run: python3 -m unittest discover --start-directory scripts
+
+  ruff:
+    name: ruff
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install --group lint
+      - run: ruff check .
 
   version:
     name: Version bumped
