@@ -130,6 +130,22 @@ class Bump(_Repository):
             version.bump(self.root, "master")
 
 
+class Policy(_Repository):
+    """``judge_release`` says whether a breaking change was versioned."""
+
+    def test_a_new_minor_version_is_enough(self) -> None:
+        """Accept a raised minor number."""
+        last = self._commit("0.2.0")
+
+        self.assertTrue(version.judge_release(self.root, "v0.1.0", last))
+
+    def test_a_patch_version_is_not_enough(self) -> None:
+        """Reject a change that raised only the patch number."""
+        last = self._commit("0.1.1")
+
+        self.assertFalse(version.judge_release(self.root, "v0.1.0", last))
+
+
 class Pending(_Repository):
     """``find_pending_releases`` lists each missing release."""
 

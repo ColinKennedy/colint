@@ -39,6 +39,7 @@ lint = [
     "mypy~=2.5",
     "privatable~=0.16.1",
     "ruff~=0.17.8",
+    "tach-signatures~=0.2.0",
 ]
 
 # Every linter skips the Python that colint's own tests read as input.

@@ -7,6 +7,7 @@ released once, so everything merged into ``master`` needs a newer one.
     python scripts/version.py check origin/master  # Fail unless it was raised.
     python scripts/version.py bump origin/master   # Raise the minor version if needed.
     python scripts/version.py pending              # List what to release, as JSON.
+    python scripts/version.py policy               # Answer tach-signatures' hook.
 """
 
 from __future__ import annotations
@@ -177,6 +178,45 @@ def find_pending_releases(root: pathlib.Path) -> tuple[Release, ...]:
     )
 
 
+def judge_release(root: pathlib.Path, base: str, head: str) -> bool:
+    """Check that ``head`` is on a newer release line than ``base``.
+
+    Before 1.0, a breaking change needs a new minor or major version. A patch
+    release is not enough.
+
+    Args:
+        root: The repository to read.
+        base: The commit before the change.
+        head: The commit with the change.
+
+    Returns:
+        Whether ``head`` raised the major or minor number.
+    """
+    old = _read_version_at(root, base)
+    new = _read_version_at(root, head)
+
+    return (new.major, new.minor) > (old.major, old.minor)
+
+
+def _answer_release_policy(root: pathlib.Path, request: object) -> str:
+    """Reply to a ``tach-signatures --version-hook`` request with its JSON."""
+    status = _get_release_status(root, request)
+    message = f"{_MANIFEST_NAME} must raise the major or minor version."
+
+    return json.dumps({"status": status, "message": message})
+
+
+def _get_release_status(root: pathlib.Path, request: object) -> str:
+    """Judge the two commits that a ``tach-signatures`` request names."""
+    match request:
+        case {"base": {"commit": str(base)}, "head": {"commit": str(head)}}:
+            raised = judge_release(root, base, head)
+        case _:
+            raise VersionError("The request needs a base commit and a head commit.")
+
+    return "satisfied" if raised else "insufficient"
+
+
 def _run_git(root: pathlib.Path, *arguments: str) -> str:
     """Run Git in ``root`` and return its output without the final newline."""
     process = subprocess.run(
@@ -275,6 +315,7 @@ def _parse_arguments(argv: collections.abc.Sequence[str] | None) -> argparse.Nam
         commands.add_parser(name).add_argument("base")
 
     commands.add_parser("pending")
+    commands.add_parser("policy")
 
     return parser.parse_args(argv)
 
@@ -303,6 +344,8 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
 
         if namespace.command == "pending":
             print(_format_releases(find_pending_releases(root)))
+        elif namespace.command == "policy":
+            print(_answer_release_policy(root, json.load(sys.stdin)))
         elif namespace.command == "check":
             print(check(root, namespace.base))
         else:

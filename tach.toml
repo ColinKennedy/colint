@@ -1,0 +1,15 @@
+source_roots = ["scripts"]
+
+# The release script that CI runs: check, raise, and list colint's version.
+[[interfaces]]
+from = ["version"]
+expose = [
+    "Release",
+    "Version",
+    "VersionError",
+    "bump",
+    "check",
+    "find_pending_releases",
+    "judge_release",
+    "main",
+]

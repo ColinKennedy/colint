@@ -71,6 +71,26 @@ jobs:
       - run: python -m pip install --group lint
       - run: privata .
 
+  tach-signatures:
+    name: tach-signatures
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install --group lint
+      # pyproject.toml holds no version, so the hook reads Cargo.toml.
+      - run: >-
+          tach-signatures git --base "$BASE" --head HEAD --mode enforce --bump minor
+          --version-hook python --hook-arg scripts/version.py --hook-arg policy
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+
   version:
     name: Version bumped
     if: github.event_name == 'pull_request'
