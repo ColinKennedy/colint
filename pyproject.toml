@@ -36,6 +36,7 @@ strip = true
 [dependency-groups]
 lint = [
     "lapsed~=3.4",
+    "make-space~=0.1.0",
     "mypy~=2.5",
     "privatable~=0.16.1",
     "ruff~=0.17.8",
@@ -67,4 +68,7 @@ exclude = ["imports_example.py", "target", "tests/fixtures"]
 ignore-definitions-if-inherits-from = ["TestCase", "_Repository"]
 
 [tool.wanna-split]
+extend-exclude = ["imports_example.py", "tests/fixtures"]
+
+[tool.make-space]
 extend-exclude = ["imports_example.py", "tests/fixtures"]
