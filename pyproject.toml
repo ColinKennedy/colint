@@ -35,6 +35,7 @@ strip = true
 # python -m pip install --group lint
 [dependency-groups]
 lint = [
+    "lapsed~=3.4",
     "mypy~=2.5",
     "ruff~=0.17.8",
 ]
@@ -57,3 +58,8 @@ python_version = "3.11"
 strict = true
 disallow_any_explicit = true
 disallow_any_unimported = true
+
+[tool.deadcode]
+exclude = ["imports_example.py", "target", "tests/fixtures"]
+# unittest finds and runs these classes itself.
+ignore-definitions-if-inherits-from = ["TestCase", "_Repository"]
