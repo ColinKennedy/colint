@@ -1,5 +1,8 @@
 # colint design decisions
 
+See the [API-002 review of clew helpers](docs/design/api-002-clew.md) for
+expected diagnostics, exceptions and the open question about `bind_text`.
+
 This file records the initial product decisions agreed on 2026-09-23.
 
 ## Rule identity and default severity

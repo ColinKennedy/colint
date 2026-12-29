@@ -480,7 +480,11 @@ impl<'a> Linter<'a> {
                 .filter_map(|lookup| lookup.last())
                 .map(|query| lofting_target(*query, body, self.src))
                 .collect::<HashSet<_>>();
+            let advice = parameter_annotation(parameter).and_then(|annotation| {
+                type_change(text(annotation, self.src), &lookups[0], self.src)
+            });
             candidates.push(Loftable {
+                advice,
                 name,
                 value: lookup_text(name, &lookups[0], self.src),
                 target: match targets.len() {
@@ -513,7 +517,16 @@ impl<'a> Linter<'a> {
             self.report_with_advice(function, "API-002", &message, &advice);
             return;
         }
-        let message = if candidates.len() == 1 {
+        let function_name = function
+            .child_by_field_name("name")
+            .map_or("", |name| text(name, self.src));
+        let advice = candidates
+            .iter()
+            .map(|candidate| candidate.advise(function_name))
+            .collect::<Option<Vec<_>>>();
+        let message = if let Some(advice) = advice {
+            advice.join("; ")
+        } else if candidates.len() == 1 {
             format!("parameter {names} is only used to get {values}{consumer}; let the caller pass that value instead")
         } else {
             format!("parameters {names} are only used to get {values}{consumer}; let the caller pass those values instead")
@@ -1662,6 +1675,153 @@ struct Loftable<'a> {
     value: String,
     /// The function that consumes the value, when every use agrees on it.
     target: Option<String>,
+    /// How the parameter's type changes, when its type hint tells.
+    advice: Option<TypeChange>,
+}
+
+impl Loftable<'_> {
+    /// Says what to pass to `function` instead, when the type hint tells enough.
+    fn advise(&self, function: &str) -> Option<String> {
+        let TypeChange { old, new } = self.advice.as_ref()?;
+        let (name, value) = (self.name, &self.value);
+        let mut advice = format!("pass `{value}` to `{function}` instead of `{name}`");
+        if let Some(new) = new.as_ref().filter(|new| *new != old) {
+            advice.push_str(&format!(", so that it takes `{new}` instead of `{old}`"));
+        }
+        Some(advice)
+    }
+}
+
+/// The type of a parameter, and the type of the value that can replace it.
+struct TypeChange {
+    old: String,
+    /// `None` when the new type is the old one or is unknown, as for slices.
+    new: Option<String>,
+}
+
+/// The types that a built-in type is made of, such as `str` and `int` for
+/// `dict[str, int]`.
+fn type_parts(annotation: &str) -> (&str, Vec<&str>) {
+    let Some((base, rest)) = annotation.split_once('[') else {
+        return (
+            annotation.rsplit('.').next().unwrap_or_default(),
+            Vec::new(),
+        );
+    };
+    let parts = split_outside_brackets(rest.strip_suffix(']').unwrap_or(rest), ',')
+        .into_iter()
+        .map(str::trim)
+        .collect();
+    (base.trim().rsplit('.').next().unwrap_or_default(), parts)
+}
+
+fn is_sequence(base: &str) -> bool {
+    matches!(
+        base,
+        "List" | "MutableSequence" | "Sequence" | "Tuple" | "deque" | "list" | "tuple"
+    )
+}
+
+/// How the type of a parameter changes when the caller does the lookup. This is
+/// only known for keys and indices of built-in containers, for views of
+/// dictionaries, and for parts of paths.
+fn type_change(annotation: &str, accesses: &[Node], src: &str) -> Option<TypeChange> {
+    let mut types = Vec::new();
+    push_annotation_types(annotation, &mut types);
+    let [old] = types.as_slice() else {
+        return None;
+    };
+    let (base, parts) = type_parts(old);
+    let new = if accesses.iter().all(|access| access.kind() == "subscript") {
+        if !is_sequence(base) && !is_mapping(old) {
+            return None;
+        }
+        accesses
+            .iter()
+            .try_fold(*old, |container, access| item_type(container, *access, src))
+            .map(str::to_string)
+    } else if is_mapping(old) && is_view(accesses, src) {
+        view_type(&parts, accesses, src)
+    } else if is_path(old) && matches!(accesses, [part] if is_path_part(*part, src)) {
+        match last_segment(accesses[0], src) {
+            Some("parent") => Some((*old).to_string()),
+            _ => Some("str".to_string()),
+        }
+    } else {
+        return None;
+    };
+    Some(TypeChange {
+        old: (*old).to_string(),
+        new,
+    })
+}
+
+/// The type that one key or index of `container` gets.
+fn item_type<'a>(container: &'a str, access: Node, src: &str) -> Option<&'a str> {
+    let mut cursor = access.walk();
+    let keys = access
+        .children_by_field_name("subscript", &mut cursor)
+        .collect::<Vec<_>>();
+    let [key] = keys.as_slice() else {
+        return None;
+    };
+    if key.kind() == "slice" {
+        return None;
+    }
+    let (base, parts) = type_parts(container);
+    match (base, parts.as_slice()) {
+        ("tuple" | "Tuple", [item, "..."]) => Some(item),
+        ("tuple" | "Tuple", _) => {
+            let index = text(*key, src).parse::<isize>().ok()?;
+            let position = if index < 0 {
+                parts.len().checked_sub(index.unsigned_abs())?
+            } else {
+                index.unsigned_abs()
+            };
+            parts.get(position).copied()
+        }
+        (_, [item]) if is_sequence(base) => Some(item),
+        (_, [_, value]) if is_mapping(container) => Some(value),
+        _ => None,
+    }
+}
+
+/// Whether an annotation is a dictionary, such as `dict[str, int]` or `Mapping`.
+fn is_mapping(annotation: &str) -> bool {
+    matches!(
+        type_parts(annotation).0,
+        "Dict" | "Mapping" | "MutableMapping" | "OrderedDict" | "defaultdict" | "dict"
+    )
+}
+
+/// Whether a lookup is a view of a whole dictionary, such as `.items()`.
+fn is_view(accesses: &[Node], src: &str) -> bool {
+    matches!(accesses, [attribute, call]
+        if call.kind() == "call"
+            && matches!(last_segment(*attribute, src), Some("items" | "keys" | "values")))
+}
+
+/// What a function can take instead of a dictionary that it only views.
+fn view_type(parts: &[&str], accesses: &[Node], src: &str) -> Option<String> {
+    let ([key, value], [attribute, call]) = (parts, accesses) else {
+        return None;
+    };
+    let item = match last_segment(*attribute, src)? {
+        "keys" => (*key).to_string(),
+        "values" => (*value).to_string(),
+        _ => format!("tuple[{key}, {value}]"),
+    };
+    // An `Iterable` has no length and may only be read once.
+    let is_sized = call.parent().is_some_and(|parent| match parent.kind() {
+        "argument_list" => parent
+            .parent()
+            .and_then(|outer| outer.child_by_field_name("function"))
+            .is_some_and(|function| text(function, src) == "len"),
+        "comparison_operator" => true,
+        _ => false,
+    });
+    let kind = if is_sized { "Collection" } else { "Iterable" };
+    Some(format!("collections.abc.{kind}[{item}]"))
 }
 
 /// The lookup that each of `uses` makes, when they all get the same value.
