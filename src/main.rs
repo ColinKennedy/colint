@@ -356,6 +356,10 @@ impl<'a> Linter<'a> {
     }
 
     fn report(&mut self, node: Node, code: &str, message: &str) {
+        self.report_with_advice(node, code, message, rule(code).recommendation);
+    }
+
+    fn report_with_advice(&mut self, node: Node, code: &str, message: &str, advice: &str) {
         if !enabled(code, self.cfg, self.strict)
             || self.ignored.contains(code)
             || suppressed(node, self.src, code)
@@ -372,7 +376,7 @@ impl<'a> Linter<'a> {
             name: r.name.into(),
             severity: r.severity,
             message: message.into(),
-            recommendation: r.recommendation.into(),
+            recommendation: advice.into(),
         });
     }
 
@@ -433,7 +437,9 @@ impl<'a> Linter<'a> {
             return;
         };
         let mut candidates = Vec::new();
-        for parameter in code_children(parameters) {
+        let parameters = code_children(parameters);
+        let mut method_owner = None;
+        for &parameter in &parameters {
             let Some((name, splat)) = parameter_name(parameter, self.src) else {
                 continue;
             };
@@ -452,14 +458,22 @@ impl<'a> Linter<'a> {
             let Some(lookups) = lookups_of_one_value(&uses, function, is_path, self.src) else {
                 continue;
             };
-            // Passing in the items would still tie the function to what is inside of them.
-            let is_view_of_items = lookups.iter().any(|lookup| {
-                lookup
-                    .last()
-                    .is_some_and(|value| returns_view_of_items(*value, body, self.src))
-            });
-            if is_view_of_items {
-                continue;
+            // A projection of one object's state may belong on that object.
+            // Keep the ordinary advice for queries like index.match(request).
+            if parameters.len() == 1
+                && lookups.iter().any(|lookup| {
+                    lookup
+                        .last()
+                        .is_some_and(|value| returns_view_of_items(*value, body, self.src))
+                })
+            {
+                method_owner = parameter_annotation(parameter)
+                    .map(|annotation| text(annotation, self.src))
+                    .filter(|name| {
+                        name.starts_with(char::is_uppercase)
+                            && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                            && !matches!(*name, "Any" | "Self")
+                    });
             }
             let targets = lookups
                 .iter()
@@ -492,6 +506,13 @@ impl<'a> Linter<'a> {
             [Some(target)] => format!(" for `{target}`"),
             _ => String::new(),
         };
+        if let (Some(owner), Some(name)) = (method_owner, function.child_by_field_name("name")) {
+            let name = text(name, self.src);
+            let message = format!("parameter {names} is only used to get {values}");
+            let advice = format!("If `{name}` needs to know how `{owner}` stores its data, consider making it a method on `{owner}`. Otherwise, pass {values} directly.");
+            self.report_with_advice(function, "API-002", &message, &advice);
+            return;
+        }
         let message = if candidates.len() == 1 {
             format!("parameter {names} is only used to get {values}{consumer}; let the caller pass that value instead")
         } else {
@@ -3140,6 +3161,37 @@ mod tests {
         assert!(
             codes(&fixture("API-002/bad/through_local"), "app.py").contains(&"API-002".to_string())
         );
+    }
+
+    #[test]
+    fn lofting_suggests_a_method_for_a_view_of_one_object() {
+        for name in [
+            "comprehension_reads_each_item",
+            "returned_tuple_of_each_item",
+        ] {
+            let source = fixture(&format!("API-002/bad/{name}"));
+            let results = findings(&source, "app.py");
+            let finding = results
+                .iter()
+                .find(|finding| finding.code == "API-002")
+                .unwrap();
+            assert!(finding.recommendation.contains("a method on `Player`"));
+            assert!(finding
+                .recommendation
+                .contains(r#"`player.state()["steps"]`"#));
+        }
+    }
+
+    #[test]
+    fn lofting_keeps_the_query_advice_for_matches() {
+        let source = fixture("API-002/bad/returned_matches");
+        let results = findings(&source, "app.py");
+        let finding = results
+            .iter()
+            .find(|finding| finding.code == "API-002")
+            .unwrap();
+        assert!(finding.message.contains("`index.match(request)`"));
+        assert!(!finding.recommendation.contains("method"));
     }
 
     #[test]
