@@ -940,7 +940,18 @@ impl<'a> Linter<'a> {
                 } else {
                     "class appears after a function"
                 };
-                self.report(node, "STY-004", message);
+                if is_global_assignment(node) {
+                    self.report_with_advice(
+                        node,
+                        "STY-004",
+                        message,
+                        "Keep globals above classes and functions. If you can't move this assignment up, \
+                         prefer moving constants to an existing or new constants-only module and importing \
+                         them at the top. Alternatively, return the value from a function if it can be built on demand.",
+                    );
+                } else {
+                    self.report(node, "STY-004", message);
+                }
             }
             stage = stage.max(next);
         }
@@ -2947,6 +2958,15 @@ fn has_unquoted_placeholder(body: &str) -> bool {
 
 // STY-004 helpers -----------------------------------------------------------
 
+fn is_global_assignment(statement: Node) -> bool {
+    if statement.kind() != "expression_statement" {
+        return false;
+    }
+    let children = code_children(statement);
+    matches!(children.as_slice(), [assignment] if assignment.kind() == "assignment"
+        && assignment.child_by_field_name("left").is_some_and(|target| target.kind() == "identifier"))
+}
+
 fn is_main_guard(node: Node, src: &str) -> bool {
     if node.kind() != "if_statement" {
         return false;
@@ -3512,11 +3532,26 @@ mod tests {
     }
 
     #[test]
-    fn module_assignment_after_function_is_reported() {
-        assert!(
-            codes(&fixture("STY-004/bad/assignment_after_function"), "app.py")
-                .contains(&"STY-004".to_string())
-        );
+    fn module_assignment_advice_prefers_importing_constants() {
+        let source = fixture("STY-004/bad/assignment_after_function");
+        let results = findings(&source, "app.py");
+        let advice = &results
+            .iter()
+            .find(|f| f.code == "STY-004")
+            .unwrap()
+            .recommendation;
+        assert!(advice.contains("existing or new constants-only module"));
+        assert!(advice.contains("importing them at the top"));
+        assert!(advice.contains("return the value from a function"));
+    }
+
+    #[test]
+    fn other_module_order_findings_keep_general_advice() {
+        let source = "def run(): pass\nclass Check: pass\nrun()\nCheck.name = 'test'\n";
+        let results = findings(source, "app.py");
+        let mut order = results.iter().filter(|f| f.code == "STY-004");
+        assert_eq!(order.clone().count(), 3);
+        assert!(order.all(|f| f.recommendation == rule("STY-004").recommendation));
     }
 
     #[test]
