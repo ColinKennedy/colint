@@ -447,7 +447,7 @@ impl<'a> Linter<'a> {
                 continue;
             }
             let uses = references(body, name, self.src);
-            let Some(lookups) = lookups_of_one_value(&uses, self.src) else {
+            let Some(lookups) = lookups_of_one_value(&uses, function, self.src) else {
                 continue;
             };
             let targets = lookups
@@ -1619,10 +1619,18 @@ struct Loftable<'a> {
 /// Several uses must repeat one hard-coded lookup, such as `thing["foo"][-1]`.
 /// Calls do not count there because each one may return something else, but what
 /// they are called on does: `thing["foo"].upper()` only needs `thing["foo"]`.
-fn lookups_of_one_value<'t>(uses: &[Node<'t>], src: &str) -> Option<Vec<Vec<Node<'t>>>> {
+fn lookups_of_one_value<'t>(
+    uses: &[Node<'t>],
+    function: Node<'t>,
+    src: &str,
+) -> Option<Vec<Vec<Node<'t>>>> {
     let mut lookups = uses
         .iter()
-        .map(|reference| fixed_accesses(*reference))
+        .map(|reference| {
+            let mut accesses = fixed_accesses(*reference);
+            truncate_at_computed_call(&mut accesses, function, src);
+            accesses
+        })
         .collect::<Vec<_>>();
     if lookups.len() > 1 {
         for lookup in &mut lookups {
@@ -1637,6 +1645,110 @@ fn lookups_of_one_value<'t>(uses: &[Node<'t>], src: &str) -> Option<Vec<Vec<Node
         lookup => lookup_tokens(lookup, src) == expected,
     };
     lookups.iter().all(gets_the_value).then_some(lookups)
+}
+
+/// Drops a call whose arguments only exist inside of the function, such as
+/// `thing.get(key)` in a loop over `key`, and everything after it.
+fn truncate_at_computed_call(accesses: &mut Vec<Node>, function: Node, src: &str) {
+    let computed = accesses.iter().position(|access| {
+        let mut found = false;
+        if let Some(arguments) = access.child_by_field_name("arguments") {
+            walk(arguments, &mut |node| {
+                found |= node.kind() == "identifier" && is_bound_inside(node, function, src);
+            });
+        }
+        found
+    });
+    let Some(call) = computed else {
+        return;
+    };
+    accesses.truncate(call);
+    if accesses
+        .last()
+        .is_some_and(|access| access.kind() == "attribute")
+    {
+        accesses.pop();
+    }
+}
+
+/// Whether `identifier` reads a name that only has its value inside of `function`:
+/// one that it assigns, or one of a comprehension, lambda, or nested function.
+fn is_bound_inside(identifier: Node, function: Node, src: &str) -> bool {
+    let is_name_of_something_else = identifier.parent().is_some_and(|parent| {
+        let field = |field| parent.child_by_field_name(field) == Some(identifier);
+        (parent.kind() == "attribute" && field("attribute"))
+            || (parent.kind() == "keyword_argument" && field("name"))
+    });
+    if is_name_of_something_else {
+        return false;
+    }
+    let name = text(identifier, src);
+    let is_name = |node: Node| node.kind() == "identifier" && text(node, src) == name;
+    let mut scope = identifier;
+    while let Some(parent) = scope.parent() {
+        scope = parent;
+        let is_bound = match scope.kind() {
+            "dictionary_comprehension"
+            | "generator_expression"
+            | "list_comprehension"
+            | "set_comprehension" => code_children(scope)
+                .into_iter()
+                .filter(|clause| clause.kind() == "for_in_clause")
+                .filter_map(|clause| clause.child_by_field_name("left"))
+                .any(|target| {
+                    let mut found = false;
+                    walk(target, &mut |node| found |= is_name(node));
+                    found
+                }),
+            "function_definition" | "lambda" => {
+                assigns(scope, name, src)
+                    || (scope != function
+                        && scope
+                            .child_by_field_name("parameters")
+                            .is_some_and(|parameters| {
+                                code_children(parameters)
+                                    .into_iter()
+                                    .filter_map(|parameter| parameter_name(parameter, src))
+                                    .any(|(parameter, _)| parameter == name)
+                            }))
+            }
+            _ => false,
+        };
+        if is_bound {
+            return true;
+        }
+        if scope == function {
+            break;
+        }
+    }
+    false
+}
+
+/// Whether the own scope of a function assigns `name`. Names of comprehensions
+/// and of nested definitions belong to other scopes.
+fn assigns(function: Node, name: &str, src: &str) -> bool {
+    let Some(body) = function.child_by_field_name("body") else {
+        return false;
+    };
+    let mut found = false;
+    walk_scope(body, &mut |node| {
+        found |= node.kind() == "identifier"
+            && text(node, src) == name
+            && is_write_target(node)
+            && !is_comprehension_target(node);
+    });
+    found
+}
+
+fn is_comprehension_target(node: Node) -> bool {
+    let mut parent = node.parent();
+    while let Some(current) = parent {
+        if current.kind() == "for_in_clause" {
+            return true;
+        }
+        parent = current.parent();
+    }
+    false
 }
 
 /// Writes a lookup on one line, without unusual spacing or needless parentheses.
@@ -1863,6 +1975,7 @@ fn is_write_target(node: Node) -> bool {
     while let Some(parent) = target.parent() {
         match parent.kind() {
             "as_pattern_target" | "delete_statement" => return true,
+            "named_expression" => return parent.child_by_field_name("name") == Some(target),
             "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
                 return parent.child_by_field_name("left") == Some(target);
             }
