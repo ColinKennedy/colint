@@ -179,6 +179,13 @@ def find_pending_releases(root: pathlib.Path) -> tuple[Release, ...]:
 
 def _run_git(root: pathlib.Path, *arguments: str) -> str:
     """Run Git in ``root`` and return its output without the final newline."""
+    return _run_checked_git(root, arguments).stdout.strip()
+
+
+def _run_checked_git(
+    root: pathlib.Path, arguments: tuple[str, ...]
+) -> subprocess.CompletedProcess[str]:
+    """Run Git in ``root``, and raise ``VersionError`` if it fails."""
     process = subprocess.run(
         ("git", *arguments),
         cwd=root,
@@ -192,7 +199,7 @@ def _run_git(root: pathlib.Path, *arguments: str) -> str:
             f'"git {" ".join(arguments)}" failed: {process.stderr.strip()}'
         )
 
-    return process.stdout.strip()
+    return process
 
 
 def _parse_manifest_version(manifest: str) -> Version:
@@ -235,14 +242,22 @@ def _write_version(root: pathlib.Path, version: Version) -> None:
         (_LOCKFILE_NAME, _LOCKFILE_VERSION_PATTERN),
     ):
         path = root / name
-        text, count = pattern.subn(
-            rf'\g<1>"{version}"', path.read_bytes().decode("utf-8"), count=1
-        )
-
-        if not count:
-            raise VersionError(f'"{path}" has no version to replace.')
-
+        text = _replace_version(path, pattern, version)
         path.write_bytes(text.encode("utf-8"))
+
+
+def _replace_version(
+    path: pathlib.Path, pattern: re.Pattern[str], version: Version
+) -> str:
+    """Get the text of ``path`` with ``version`` where ``pattern`` finds one."""
+    text, count = pattern.subn(
+        rf'\g<1>"{version}"', path.read_bytes().decode("utf-8"), count=1
+    )
+
+    if not count:
+        raise VersionError(f'"{path}" has no version to replace.')
+
+    return text
 
 
 def _find_latest_release(root: pathlib.Path) -> Version:
