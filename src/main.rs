@@ -516,7 +516,7 @@ impl<'a> Linter<'a> {
             let name = text(name, self.src);
             let message = format!("parameter {names} is only used to get {values}");
             let advice = format!("If `{name}` needs to know how `{owner}` stores its data, consider making it a method on `{owner}`. Otherwise, pass {values} directly.");
-            self.report_with_advice(function, "API-002", &message, &advice);
+            self.report_lofting(function, &message, &advice);
             return;
         }
         let function_name = function
@@ -533,7 +533,33 @@ impl<'a> Linter<'a> {
         } else {
             format!("parameters {names} are only used to get {values}{consumer}; let the caller pass those values instead")
         };
-        self.report(function, "API-002", &message);
+        self.report_lofting(function, &message, rule("API-002").recommendation);
+    }
+
+    fn report_lofting(&mut self, function: Node, message: &str, advice: &str) {
+        let name = function
+            .child_by_field_name("name")
+            .map_or("", |n| self.text(n));
+        let test_module = self
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| stem.starts_with("test") || stem.ends_with("_test"));
+        let definition = function
+            .parent()
+            .filter(|node| node.kind() == "decorated_definition")
+            .unwrap_or(function);
+        if test_module
+            && !name.starts_with('_')
+            && definition
+                .parent()
+                .is_some_and(|node| node.kind() == "module")
+        {
+            let advice = format!("{advice} If other tests import `{name}`, consider moving it to a shared module such as `tests/helpers.py`.");
+            self.report_with_advice(function, "API-002", message, &advice);
+        } else {
+            self.report_with_advice(function, "API-002", message, advice);
+        }
     }
 
     // API-003 -------------------------------------------------------------
@@ -3381,6 +3407,32 @@ mod tests {
             assert!(finding
                 .recommendation
                 .contains(r#"`player.state()["steps"]`"#));
+        }
+    }
+
+    #[test]
+    fn lofting_suggests_a_shared_module_only_in_test_modules() {
+        let source = fixture("API-002/bad/returned_matches");
+        for path in [
+            "tests/test_search.py",
+            "search_test.py",
+            "tests/helpers.py",
+            "app.py",
+            "conftest.py",
+        ] {
+            let results = findings(&source, path);
+            let finding = results
+                .iter()
+                .find(|finding| finding.code == "API-002")
+                .unwrap();
+            assert!(finding.message.contains("`index.match(request)`"));
+            assert_eq!(
+                finding
+                    .recommendation
+                    .contains("If other tests import `found`"),
+                matches!(path, "tests/test_search.py" | "search_test.py"),
+                "{path}"
+            );
         }
     }
 
