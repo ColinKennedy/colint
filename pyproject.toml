@@ -72,3 +72,11 @@ extend-exclude = ["imports_example.py", "tests/fixtures"]
 
 [tool.make-space]
 extend-exclude = ["imports_example.py", "tests/fixtures"]
+
+# Checked by the colint in this checkout: cargo run --locked -- .
+[tool.colint]
+strict = true
+
+[tool.colint.lint.per-file-ignores]
+"imports_example.py" = ["ALL"]
+"tests/fixtures/**" = ["ALL"]
