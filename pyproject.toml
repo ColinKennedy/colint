@@ -35,7 +35,6 @@ strip = true
 # python -m pip install --group lint
 [dependency-groups]
 lint = [
-    "colint~=0.22.0",
     "lapsed~=3.4",
     "make-space~=0.1.0",
     "mypy~=2.5",
@@ -74,6 +73,7 @@ extend-exclude = ["imports_example.py", "tests/fixtures"]
 [tool.make-space]
 extend-exclude = ["imports_example.py", "tests/fixtures"]
 
+# Checked by the colint in this checkout: cargo run --locked -- .
 [tool.colint]
 strict = true
 

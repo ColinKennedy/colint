@@ -20,6 +20,8 @@ cargo run -- --include-header src
 
 Contributors can run the same quality gates as CI with `cargo fmt --check`,
 `cargo clippy --all-targets -- -D warnings`, and `cargo test --all-targets`.
+CI also checks this repository's Python with the colint in the checkout:
+`cargo run --locked -- .`.
 Every merge is released, so each pull request needs a new version; see
 [PUBLISHING.md](PUBLISHING.md).
 
