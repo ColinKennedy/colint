@@ -440,6 +440,12 @@ impl<'a> Linter<'a> {
             if splat || name == "self" || name == "cls" {
                 continue;
             }
+            // A simple value is not a larger object that the function could do without.
+            let is_simple = parameter_annotation(parameter)
+                .is_some_and(|annotation| is_simple_value(text(annotation, self.src)));
+            if is_simple {
+                continue;
+            }
             let uses = references(body, name, self.src);
             let Some(lookups) = lookups_of_one_value(&uses, self.src) else {
                 continue;
@@ -1517,6 +1523,65 @@ fn is_test_path(path: &Path) -> bool {
 }
 
 // API-002 helpers -----------------------------------------------------------
+
+/// Whether an annotation only allows built-in immutable values, or `None`, such as
+/// `str`, `int | None`, and `Optional[bytes]`. Containers hold other values, so
+/// `tuple` and `frozenset` do not count.
+fn is_simple_value(annotation: &str) -> bool {
+    allows_only(annotation, |name| {
+        matches!(name, "bool" | "bytes" | "complex" | "float" | "int" | "str")
+    })
+}
+
+/// Whether every type that an annotation allows, other than `None`, is `expected`.
+fn allows_only(annotation: &str, expected: impl Fn(&str) -> bool) -> bool {
+    let mut types = Vec::new();
+    push_annotation_types(annotation, &mut types);
+    !types.is_empty() && types.into_iter().all(expected)
+}
+
+/// The types that an annotation allows, other than `None`. Unions and `Optional`
+/// are unwrapped in any combination, and so are quotes.
+fn push_annotation_types<'a>(annotation: &'a str, types: &mut Vec<&'a str>) {
+    let annotation = annotation.trim().trim_matches(['"', '\'']).trim();
+    let members = split_outside_brackets(annotation, '|');
+    if members.len() > 1 {
+        for member in members {
+            push_annotation_types(member, types);
+        }
+        return;
+    }
+    let wrapped = annotation
+        .strip_suffix(']')
+        .and_then(|rest| rest.split_once('['))
+        .filter(|(base, _)| {
+            matches!(
+                base.trim().trim_start_matches("typing."),
+                "Optional" | "Union"
+            )
+        });
+    if let Some((_, members)) = wrapped {
+        for member in split_outside_brackets(members, ',') {
+            push_annotation_types(member, types);
+        }
+    } else if !matches!(annotation, "" | "None") {
+        types.push(annotation);
+    }
+}
+
+/// Splits at each `separator` that is not inside of square brackets.
+fn split_outside_brackets(text: &str, separator: char) -> Vec<&str> {
+    let mut depth = 0usize;
+    text.split(|character| {
+        match character {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0 && character == separator
+    })
+    .collect()
+}
 
 /// Identifier nodes that read `name`, excluding attribute names
 /// (`other.name`) and keyword names (`call(name=...)`).
