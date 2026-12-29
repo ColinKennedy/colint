@@ -76,6 +76,8 @@ extend-exclude = ["imports_example.py", "tests/fixtures"]
 # Checked by the colint in this checkout: cargo run --locked -- .
 [tool.colint]
 strict = true
+# The release scripts use reStructuredText inline literals.
+docstring-variable-markup = { start = "``", end = "``" }
 
 [tool.colint.lint.per-file-ignores]
 "imports_example.py" = ["ALL"]

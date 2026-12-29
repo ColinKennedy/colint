@@ -997,19 +997,26 @@ fn api009_permutations() {
 
 #[test]
 fn doc001_permutations() {
-    run("DOC-001", "app.py", &[BAD, GOOD]);
+    run("DOC-001", "app.py", &[BAD, BAD_TWICE, GOOD]);
 }
 
 #[test]
-fn doc001_is_silent_for_other_conventions() {
+fn doc001_respects_configured_markup() {
     let config = Config {
-        docstring_convention: "Google".into(),
+        docstring_variable_markup: VariableMarkup {
+            start: "``".into(),
+            end: "``".into(),
+        },
         ..Config::default()
     };
-    let source = fixture("DOC-001/bad/single_asterisks");
-    assert!(!analyze(Path::new("app.py"), &source, &config, false)
-        .iter()
-        .any(|f| f.code == "DOC-001"));
+    let findings = |source: &str| {
+        analyze(Path::new("app.py"), source, &config, false)
+            .into_iter()
+            .filter(|f| f.code == "DOC-001")
+            .count()
+    };
+    assert_eq!(0, findings(&fixture("DOC-001/bad/double_backticks")));
+    assert_eq!(1, findings(&fixture("DOC-001/good/backticks")));
 }
 
 // DOC-002 direct-raises-only ------------------------------------------------

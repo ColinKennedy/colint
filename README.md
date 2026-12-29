@@ -99,7 +99,6 @@ follows ruff's.
 # pyproject.toml
 [tool.colint]
 warnings-as-errors = false
-docstring-convention = "mkdocs"
 # API-001 and API-002 skip private definitions by default. Private means an
 # underscore-prefixed function or method, or any member of an underscore-
 # prefixed class.
@@ -108,6 +107,7 @@ api002-skip-private-definitions = true
 # Additional Python package roots used to resolve imported Qt model/proxy bases.
 # Relative paths are resolved from this configuration file.
 import-paths = ["../shared-python", "C:/work/company-python"]
+docstring-variable-markup = { start = "`", end = "`" }
 
 [tool.colint.lint]
 select = ["ALL"]
@@ -214,7 +214,8 @@ Both files accept `snake_case` and `kebab-case` setting names, including
 one spelling of each setting per file. The older `[rules]` table
 (`GUI-001 = false`) still works.
 
-`docstring-convention = "mkdocs"` enables the MkDocs parameter-markup check.
+[DOC-001](docs/rules/DOC-001.md) recommends the delimiters in
+`docstring-variable-markup` for parameter references. Each defaults to one backtick.
 `api001-skip-private-definitions = false` makes API-001 lint private functions,
 methods, and class members too. `api002-skip-private-definitions` does the same
 for API-002.
