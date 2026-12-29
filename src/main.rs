@@ -356,6 +356,10 @@ impl<'a> Linter<'a> {
     }
 
     fn report(&mut self, node: Node, code: &str, message: &str) {
+        self.report_with_advice(node, code, message, rule(code).recommendation);
+    }
+
+    fn report_with_advice(&mut self, node: Node, code: &str, message: &str, advice: &str) {
         if !enabled(code, self.cfg, self.strict)
             || self.ignored.contains(code)
             || suppressed(node, self.src, code)
@@ -372,7 +376,7 @@ impl<'a> Linter<'a> {
             name: r.name.into(),
             severity: r.severity,
             message: message.into(),
-            recommendation: r.recommendation.into(),
+            recommendation: advice.into(),
         });
     }
 
@@ -433,7 +437,9 @@ impl<'a> Linter<'a> {
             return;
         };
         let mut candidates = Vec::new();
-        for parameter in code_children(parameters) {
+        let parameters = code_children(parameters);
+        let mut method_owner = None;
+        for &parameter in &parameters {
             let Some((name, splat)) = parameter_name(parameter, self.src) else {
                 continue;
             };
@@ -452,6 +458,23 @@ impl<'a> Linter<'a> {
             let Some(lookups) = lookups_of_one_value(&uses, function, is_path, self.src) else {
                 continue;
             };
+            // A projection of one object's state may belong on that object.
+            // Keep the ordinary advice for queries like index.match(request).
+            if parameters.len() == 1
+                && lookups.iter().any(|lookup| {
+                    lookup
+                        .last()
+                        .is_some_and(|value| returns_view_of_items(*value, body, self.src))
+                })
+            {
+                method_owner = parameter_annotation(parameter)
+                    .map(|annotation| text(annotation, self.src))
+                    .filter(|name| {
+                        name.starts_with(char::is_uppercase)
+                            && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                            && !matches!(*name, "Any" | "Self")
+                    });
+            }
             let targets = lookups
                 .iter()
                 .filter_map(|lookup| lookup.last())
@@ -483,6 +506,13 @@ impl<'a> Linter<'a> {
             [Some(target)] => format!(" for `{target}`"),
             _ => String::new(),
         };
+        if let (Some(owner), Some(name)) = (method_owner, function.child_by_field_name("name")) {
+            let name = text(name, self.src);
+            let message = format!("parameter {names} is only used to get {values}");
+            let advice = format!("If `{name}` needs to know how `{owner}` stores its data, consider making it a method on `{owner}`. Otherwise, pass {values} directly.");
+            self.report_with_advice(function, "API-002", &message, &advice);
+            return;
+        }
         let message = if candidates.len() == 1 {
             format!("parameter {names} is only used to get {values}{consumer}; let the caller pass that value instead")
         } else {
@@ -1772,6 +1802,82 @@ fn is_comprehension_target(node: Node) -> bool {
     false
 }
 
+/// Whether a looked-up value, directly or through a local, is what a returned
+/// comprehension loops over, and something is read from inside of its items. Such
+/// a function is a view of its parameter, such as the status of each step.
+fn returns_view_of_items(value: Node, body: Node, src: &str) -> bool {
+    let value = outer_parentheses(value);
+    let Some(parent) = value.parent() else {
+        return false;
+    };
+    let is_right = parent.child_by_field_name("right") == Some(value);
+    match parent.kind() {
+        "for_in_clause" if is_right => is_returned_view(parent, src),
+        "assignment" if is_right => {
+            let Some(local) = parent
+                .child_by_field_name("left")
+                .filter(|left| left.kind() == "identifier")
+            else {
+                return false;
+            };
+            references(body, text(local, src), src)
+                .into_iter()
+                .filter_map(|reference| reference.parent())
+                .any(|user| user.kind() == "for_in_clause" && is_returned_view(user, src))
+        }
+        _ => false,
+    }
+}
+
+/// Whether the comprehension of a `for` clause is returned and looks inside of
+/// what it loops over, such as `step["status"]` or `user.name`.
+fn is_returned_view(clause: Node, src: &str) -> bool {
+    let (Some(target), Some(comprehension)) = (clause.child_by_field_name("left"), clause.parent())
+    else {
+        return false;
+    };
+    if !is_returned(comprehension, src) {
+        return false;
+    }
+    let mut reads = false;
+    walk(target, &mut |name| {
+        if name.kind() == "identifier" {
+            reads |= references(comprehension, text(name, src), src)
+                .into_iter()
+                .any(|reference| next_access(reference).is_some());
+        }
+    });
+    reads
+}
+
+/// Whether `node` is returned, as it is or as a collection such as `tuple(node)`.
+fn is_returned(node: Node, src: &str) -> bool {
+    let node = outer_parentheses(node);
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    let is_collected = |call: Node| {
+        call.kind() == "call"
+            && call
+                .child_by_field_name("function")
+                .is_some_and(|function| {
+                    matches!(
+                        text(function, src),
+                        "dict" | "frozenset" | "list" | "set" | "sorted" | "tuple"
+                    )
+                })
+    };
+    match parent.kind() {
+        "return_statement" => true,
+        // A generator is its own argument list, as in `tuple(x for x in y)`.
+        "call" => is_collected(parent) && is_returned(parent, src),
+        "argument_list" => parent
+            .parent()
+            .is_some_and(|call| is_collected(call) && is_returned(call, src)),
+        _ => false,
+    }
+}
+
 /// Writes a lookup on one line, without unusual spacing or needless parentheses.
 fn lookup_text(name: &str, accesses: &[Node], src: &str) -> String {
     let mut out = name.to_string();
@@ -3055,6 +3161,37 @@ mod tests {
         assert!(
             codes(&fixture("API-002/bad/through_local"), "app.py").contains(&"API-002".to_string())
         );
+    }
+
+    #[test]
+    fn lofting_suggests_a_method_for_a_view_of_one_object() {
+        for name in [
+            "comprehension_reads_each_item",
+            "returned_tuple_of_each_item",
+        ] {
+            let source = fixture(&format!("API-002/bad/{name}"));
+            let results = findings(&source, "app.py");
+            let finding = results
+                .iter()
+                .find(|finding| finding.code == "API-002")
+                .unwrap();
+            assert!(finding.recommendation.contains("a method on `Player`"));
+            assert!(finding
+                .recommendation
+                .contains(r#"`player.state()["steps"]`"#));
+        }
+    }
+
+    #[test]
+    fn lofting_keeps_the_query_advice_for_matches() {
+        let source = fixture("API-002/bad/returned_matches");
+        let results = findings(&source, "app.py");
+        let finding = results
+            .iter()
+            .find(|finding| finding.code == "API-002")
+            .unwrap();
+        assert!(finding.message.contains("`index.match(request)`"));
+        assert!(!finding.recommendation.contains("method"));
     }
 
     #[test]
