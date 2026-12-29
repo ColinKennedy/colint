@@ -371,6 +371,12 @@ const GOOD: (&str, usize) = ("good", 0);
 const BAD: (&str, usize) = ("bad", 1);
 const BAD_TWICE: (&str, usize) = ("bad/two_findings", 2);
 
+#[test]
+fn api002_skips_test_functions_in_test_files_only() {
+    run("API-002", "test_app.py", &[("good/test_files", 0)]);
+    run("API-002", "app.py", &[("good/test_files", 1)]);
+}
+
 // API-001 predicate-in-function ---------------------------------------------
 
 #[test]

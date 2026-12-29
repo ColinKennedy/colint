@@ -9,6 +9,7 @@ inside of it says what to expect from that rule:
 | `bad/` | Reported once |
 | `bad/two_findings/` | Reported twice |
 | `good/private/` | Not reported, unless private definitions are checked too |
+| `good/test_files/` | Not reported in test files, reported elsewhere |
 | `good/snippets/`, `bad/snippets/` | The same, after each line is put into a template |
 | `templates/` | Neither, until an uppercase name such as `VALUE` is filled in |
 
