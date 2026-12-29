@@ -39,6 +39,7 @@ lint = [
     "mypy~=2.5",
     "privatable~=0.16.1",
     "ruff~=0.17.8",
+    "wanna-split~=0.1.2",
 ]
 
 # Every linter skips the Python that colint's own tests read as input.
@@ -64,3 +65,6 @@ disallow_any_unimported = true
 exclude = ["imports_example.py", "target", "tests/fixtures"]
 # unittest finds and runs these classes itself.
 ignore-definitions-if-inherits-from = ["TestCase", "_Repository"]
+
+[tool.wanna-split]
+extend-exclude = ["imports_example.py", "tests/fixtures"]
