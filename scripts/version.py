@@ -59,6 +59,7 @@ class Version:
         return Version(self.major, self.minor + 1, 0)
 
     def __str__(self) -> str:
+        """Write the number as ``"1.2.3"``."""
         return f"{self.major}.{self.minor}.{self.patch}"
 
 
