@@ -35,6 +35,7 @@ strip = true
 # python -m pip install --group lint
 [dependency-groups]
 lint = [
+    "mypy~=2.5",
     "ruff~=0.17.8",
 ]
 
@@ -49,3 +50,10 @@ extend-select = ["D"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
+
+[tool.mypy]
+files = ["scripts"]
+python_version = "3.11"
+strict = true
+disallow_any_explicit = true
+disallow_any_unimported = true
